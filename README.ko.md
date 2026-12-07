@@ -55,12 +55,12 @@ rig_layer_tool/
 
 ```python
 import sys
-sys.path.insert(0, r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool')
+sys.path.insert(0, r'<rig_layer_tool folder>')
 from rig_layers.shelf import install_shelf
 install_shelf.install()          # safe_rig_tools 셸프에 RigLayers 버튼 추가
 ```
 
-`<your-user>` 는 이 컴퓨터의 Windows 사용자 이름으로 바꾸고, 폴더는 `run.py` 가 들어 있는 폴더를 가리켜야 한다.
+`<rig_layer_tool folder>` 는 `run.py` 가 들어 있는 폴더다. 이 툴이 사용하고 있는 스크립트 폴더이며, 보통 Maya preferences 를 담고 있는 폴더(`.../mca_preferences/MCAEditor/scripts/rig_layer_tool` 같은 곳) 안에 있다. 그 구조를 그대로 쓸 필요는 없고, `sys.path` 가 그 폴더를 가리키기만 하면 다른 폴더여도 된다.
 버튼 명령은 sys.path 를 스스로 보정하므로 새 세션에서도 동작한다.
 `install()` 은 `safe_rig_tools` 탭을 선택 상태로 만들고 결과를 한 줄 출력한다.
 이전 이름인 `MCA Rig` 탭이 남아 있다면 `install_shelf.remove_shelf('MCA Rig')` 로 지운다.
@@ -87,7 +87,7 @@ Maya 에서는 import 형태를 권장한다. `__file__` 이 살아 있어 폴�
 
 ```python
 import sys
-sys.path.insert(0, r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool')
+sys.path.insert(0, r'<rig_layer_tool folder>')
 import run
 run.run('install')     # 셸프 버튼 추가
 run.run('show')        # 다이얼로그 열기
@@ -98,7 +98,7 @@ run.run('show')        # 다이얼로그 열기
 
 ```python
 import sys
-p = r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool'
+p = r'<rig_layer_tool folder>'
 sys.path.insert(0, p)
 exec(open(p + '/run.py').read())
 ```
@@ -120,7 +120,7 @@ python rig_layer_tool/run.py help
 
 ```python
 import sys
-p = r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool'
+p = r'<rig_layer_tool folder>'
 if p not in sys.path: sys.path.insert(0, p)
 import rig_layers
 print(rig_layers.reload_tool())      # rig_layers 1.1.0 from ... 가 찍혀야 한다

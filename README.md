@@ -54,12 +54,12 @@ rig_layer_tool/
 
 ```python
 import sys
-sys.path.insert(0, r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool')
+sys.path.insert(0, r'<rig_layer_tool folder>')
 from rig_layers.shelf import install_shelf
 install_shelf.install()          # adds the RigLayers button to the safe_rig_tools shelf
 ```
 
-Replace `<your-user>` with your Windows user name; the folder is the one that holds `run.py`.
+`<rig_layer_tool folder>` is the folder that holds `run.py`: the script folder this tool is set up in. It usually sits inside the Maya preferences folder, for example `.../mca_preferences/MCAEditor/scripts/rig_layer_tool`. You do not have to keep that layout — any folder works as long as `sys.path` points at it.
 The button command fixes `sys.path` itself, so it also works in a new session.
 `install()` selects the `safe_rig_tools` tab and prints one line of result.
 If the old `MCA Rig` tab is still there, remove it with `install_shelf.remove_shelf('MCA Rig')`.
@@ -86,7 +86,7 @@ In Maya, prefer the import form: `__file__` survives, so the folder is found on 
 
 ```python
 import sys
-sys.path.insert(0, r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool')
+sys.path.insert(0, r'<rig_layer_tool folder>')
 import run
 run.run('install')     # add the shelf button
 run.run('show')        # open the dialog
@@ -96,7 +96,7 @@ The `exec` form works too, but there is no `__file__`, so the folder is looked u
 
 ```python
 import sys
-p = r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool'
+p = r'<rig_layer_tool folder>'
 sys.path.insert(0, p)
 exec(open(p + '/run.py').read())
 ```
@@ -116,7 +116,7 @@ python rig_layer_tool/run.py help
 
 ```python
 import sys
-p = r'C:/Users/<your-user>/Documents/mca_preferences/MCAEditor/scripts/rig_layer_tool'
+p = r'<rig_layer_tool folder>'
 if p not in sys.path: sys.path.insert(0, p)
 import rig_layers
 print(rig_layers.reload_tool())      # has to print rig_layers 1.1.0 from ...
