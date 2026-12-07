@@ -1,0 +1,25 @@
+{
+  "profile": "generic_biped",
+  "note": "Editable data, not a capture default. Roots are filled from the scene in the dialog. Replace role names, suffixes and aliases for other rigs.",
+  "roots": {
+    "envelop": "",
+    "skeleton": "",
+    "system": "",
+    "controls": ""
+  },
+  "suffixes": {
+    "driver": "_drv_jnt",
+    "fk": "_FK_jnt",
+    "ik": "_IK_jnt",
+    "reverse": "_rev_jnt",
+    "control": "_ctl"
+  },
+  "aliases": {
+    "shoulder": ["sholder"],
+    "teeth": ["theeth"]
+  },
+  "excludes": [
+    "(?:^|_)(?:twist|roll)(?:_|$)"
+  ],
+  "strip_numeric_suffix": false
+}

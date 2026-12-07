@@ -1,0 +1,3 @@
+# rig_layer_tool.bat has to stay CRLF: with LF the goto labels late in the file
+# are not found. autocrlf only fixes a Windows checkout, so pin it here.
+*.bat text eol=crlf

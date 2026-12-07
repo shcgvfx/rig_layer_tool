@@ -1,0 +1,8 @@
+// Opens the rig layer dialog when Maya starts.
+// RIG_LAYER_TOOL_DIR must point at the rig_layer_tool folder. rig_layer_tool.bat sets it.
+string $rigLayerToolDir = `getenv "RIG_LAYER_TOOL_DIR"`;
+if ($rigLayerToolDir == "") {
+    warning "RIG_LAYER_TOOL_DIR is not set. Start Maya with rig_layer_tool.bat, or run run.py from the Script Editor.";
+} else {
+    python("import os, sys; p = os.environ['RIG_LAYER_TOOL_DIR']; sys.path.insert(0, p) if p not in sys.path else None; from rig_layers.ui import dialog; dialog.show()");
+}
