@@ -2,14 +2,13 @@
 from __future__ import annotations
 
 import os
-import time
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 
 from . import kinds
 from .journal import Journal
 from .kinds import Context
-from .schema import (APPLY_ORDER, BLOCKED, DEPENDENCY_MISSING, Layer, OK, PENDING, Row)
+from .schema import (APPLY_ORDER, BLOCKED, DEPENDENCY_MISSING, Layer, OK, Row)
 
 TRANSACTION = 'Apply rig layers'
 

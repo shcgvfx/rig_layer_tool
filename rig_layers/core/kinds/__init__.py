@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from ..identity import Resolution
-from ..schema import BLOCKED, MISSING, OK, Ref
+from ..schema import MISSING, OK, Ref
 
 REGISTRY: Dict[str, Any] = {}
 

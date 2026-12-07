@@ -185,6 +185,14 @@ python rig_layer_tool/validation/analyze_layer_order.py <layer folder>
 `probe_ma_lines.py` shows the original lines in a `.ma` that contain a given name.
 Results are written to `validation/results/rig_layers_offline.json`.
 
+`test_rig_layers_dialog.py` needs PySide6, so it is not part of `run.py selftest`. Run it with Maya 2027's own Python (`mayapy.exe` in the Maya `bin` folder); it builds the dialog offscreen against synthetic layers and needs no scene:
+
+```
+mayapy.exe rig_layer_tool/validation/test_rig_layers_dialog.py
+```
+
+51 tests cover the button set, the tree and row columns, the export folder chooser (including a cancelled chooser and the untouched `Journal & backup folder` field), the plan text, the Apply guard conditions and the import root handling. Results are written to `validation/results/rig_layers_dialog.json`.
+
 ### An IK handle whose end joint is the start joint
 
 A rig can hold a handle whose start joint and end joint are the same (the end effector is a child of the start joint).
@@ -197,11 +205,3 @@ The launchers were verified up to the offline path.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, unknown argument 2. Given a failing python it returns that exit code unchanged (7 was checked). The launch branch was checked with a stub `MAYA_EXE` up to `start` passing `-script "<tool>\launch.mel"` exactly.
 
 **`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()` and the `.bat` → `launch.mel` start path were only exercised offline or against a stub `MAYA_EXE`.** The capture, apply and revert path was run in real Maya. `validation/maya_roundtrip/tab_apply.py` deletes the three groups of a rig and applies the layers tab by tab (691 rows, 0 skipped, no missing or extra node, no type mismatch, worst matrix difference 2.3e-09, 1791 driven plugs with 0 broken, skin weights unchanged, 2 of 2 driven keys and 85 of 85 constraints restored). A live run restored the 79 mesh shapes with no missing or extra shape and no point or UV difference; the worst normal difference was 1.1e-06, and the normal lock state differs on 77 shapes.
-
-## Previous copies
-
-`scripts/rig_layers/`, `scripts/validation/test_rig_layers_offline.py`,
-`scripts/validation/results/rig_layers_offline.json`,
-`scripts/validation/__pycache__/test_rig_layers_offline.cpython-311.pyc` and
-`scripts/docs/01-plan/features/rig-layer-json.plan.md` were moved to the Recycle Bin.
-They can be restored from there. The `rig_layers` package now lives only in this folder.

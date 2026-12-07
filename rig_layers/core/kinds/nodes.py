@@ -6,7 +6,7 @@ unlocked behind the user's back.
 """
 from __future__ import annotations
 
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from ..schema import AMBIGUOUS, BLOCKED, MISSING, OK, UNSUPPORTED, Row
 from ..scene import CONSTRAINT_TYPES, TRANSFORM_ATTRS

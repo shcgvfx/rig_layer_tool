@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional, Tuple
 
-from ..schema import BLOCKED, MISSING, OK, UNSUPPORTED, Row
+from ..schema import BLOCKED, OK, UNSUPPORTED, Row
 from ..scene import CONSTRAINT_CHANNELS, CONSTRAINT_TYPES, MAINTAIN_OFFSET_KINDS
 
 

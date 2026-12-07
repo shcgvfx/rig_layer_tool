@@ -6,8 +6,7 @@ import os
 import tempfile
 from typing import Any, Dict, List, Optional
 
-from .schema import (FORMAT_LAYER, FORMAT_MANIFEST, VERSION, Layer, Manifest,
-                     SchemaError, layer_summary)
+from .schema import FORMAT_LAYER, Layer, Manifest, SchemaError, layer_summary
 
 MANIFEST_NAME = 'manifest.json'
 

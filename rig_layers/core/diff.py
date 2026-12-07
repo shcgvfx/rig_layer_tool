@@ -1,7 +1,7 @@
 """Structure and pose difference helpers. Read only."""
 from __future__ import annotations
 
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Dict, Iterable, List, Sequence
 
 from .schema import Row
 

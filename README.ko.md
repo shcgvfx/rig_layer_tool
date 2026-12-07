@@ -191,6 +191,14 @@ python rig_layer_tool/validation/analyze_layer_order.py <레이어 폴더>
 `probe_ma_lines.py` 는 `.ma` 에서 특정 이름이 들어간 원본 줄을 보여준다.
 결과는 `validation/results/rig_layers_offline.json` 에 기록된다.
 
+`test_rig_layers_dialog.py` 는 PySide6 가 필요하므로 `run.py selftest` 에 포함되지 않는다. Maya 2027 의 Python(Maya `bin` 폴더의 `mayapy.exe`)으로 실행하고, 다이얼로그를 오프스크린으로 합성 레이어에 대해 띄우므로 씬이 필요 없다:
+
+```
+mayapy.exe rig_layer_tool/validation/test_rig_layers_dialog.py
+```
+
+버튼 구성, 트리와 행의 열, export 폴더 선택(취소한 경우와 `Journal & backup folder` 필드가 그대로 남는 경우 포함), 계획 텍스트, Apply 진입 조건, import 루트 처리까지 51개를 검증한다. 결과는 `validation/results/rig_layers_dialog.json` 에 기록된다.
+
 ### 끝 조인트가 시작 조인트와 같은 IK 핸들
 
 리그는 시작 조인트와 끝 조인트가 같은 핸들(끝 이펙터가 시작 조인트의 자식)을 가질 수 있다.
@@ -212,11 +220,3 @@ Maya 는 이때 `endEffector` 에 조인트를 넘기면 `<시작 조인트> is 
 누락·초과 노드 0, 타입 불일치 0, 최대 매트릭스 차이 2.3e-09, 구동 플러그 1791개 중 끊김 0, 스킨 웨이트 변화 없음,
 드리븐 키 2/2, 제약 85/85 복원). 라이브 실행에서 메시 셰이프 79개를 복원했고 누락·초과 셰이프 0, 포인트·UV 차이 0,
 최대 노멀 차이 1.1e-06, 노멀 잠금 상태가 다른 셰이프 77개였다.
-
-## 이전 사본
-
-`scripts/rig_layers/`, `scripts/validation/test_rig_layers_offline.py`,
-`scripts/validation/results/rig_layers_offline.json`,
-`scripts/validation/__pycache__/test_rig_layers_offline.cpython-311.pyc`,
-`scripts/docs/01-plan/features/rig-layer-json.plan.md` 는 휴지통으로 옮겼다.
-필요하면 휴지통에서 되돌릴 수 있다. 이제 `rig_layers` 패키지는 이 폴더에만 있다.

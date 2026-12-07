@@ -1,7 +1,7 @@
 """Read-only adapter for maya_skeleton_constraints version 1."""
 from __future__ import annotations
 
-from typing import Any, Dict, Optional
+from typing import Any, Dict
 
 from ..schema import Layer, SchemaError
 from .common import convert_constraint_records

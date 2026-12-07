@@ -16,8 +16,7 @@ from ..core import apply as apply_mod
 from ..core import capture as capture_mod
 from ..core import diff, journal, store
 from ..core.identity import Resolver
-from ..core.schema import (KINDS, OK, TAB_KINDS, Layer, Row, referenced_root_keys,
-                            tab_for_kinds)
+from ..core.schema import OK, Layer, referenced_root_keys, tab_for_kinds
 from . import registration
 
 TABS = ((1, 'Joint'), (2, 'Joint + Controller'),

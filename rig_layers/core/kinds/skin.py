@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, Tuple
 
-from ..schema import BLOCKED, OK, UNSUPPORTED, Row
+from ..schema import OK, UNSUPPORTED, Row
 
 
 def capture(scene, path: str, ctx, kind: str = 'skin') -> Row:
