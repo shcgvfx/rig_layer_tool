@@ -30,7 +30,6 @@ from rig_layers.core.schema import Layer, referenced_root_keys, tab_for_kinds
 from rig_layers.ui import registration
 from rig_layers.ui.dialog import DEFAULT_KINDS
 
-GROUPS = rt.GROUPS
 
 
 def visibility_state(nodes):
@@ -73,13 +72,21 @@ def main():
     copy = os.path.join(work, "scene_copy.ma")
     shutil.copy2(source, copy)
     cmds.file(copy, open=True, force=True)
+    # Only the groups this scene really has. roundtrip reads the module global,
+    # so the filtered list is written back before anything is snapshotted.
+    groups = [path for path in rt.GROUPS if cmds.objExists(path)]
+    for missing in [path for path in rt.GROUPS if path not in groups]:
+        print("GROUP MISSING", missing)
+    if not groups:
+        raise SystemExit("no rig group from roundtrip.GROUPS exists in this scene")
+    rt.GROUPS = groups
     folder = os.path.join(work, "roll_layers")
     scene = MayaScene()
     before = rt.snapshot()
     visibility_before = visibility_state(before["nodes"])
 
     roots = {}
-    for path in GROUPS:
+    for path in groups:
         roots[registration.unique_root_key(path, roots)] = path
     resolver = Resolver(scene, roots)
     layers = []
@@ -93,6 +100,31 @@ def main():
                 continue
             layer.tab = tab_for_kinds(layer.kinds())
             layers.append(layer)
+        # The channel state is its own layer, listed last, exactly the way
+        # Register selection builds it.
+        layer = capture_mod.capture_paths(
+            scene, resolver, [path], ("channels",),
+            registration.channels_layer_id(key), 4, key,
+            name_policy={"suffixes": {}}, profile={}, include_descendants=True)
+        if layer.rows:
+            layer.tab = tab_for_kinds(layer.kinds())
+            layers.append(layer)
+        # The constraints are their own layer and require the tab 3 layer that
+        # holds the IK handles, so they land after it.
+        layer = capture_mod.capture_paths(
+            scene, resolver, [path], ("constraint",),
+            registration.constraints_layer_id(key), 3, key,
+            name_policy={"suffixes": {}}, profile={}, include_descendants=True)
+        if layer.rows:
+            layer.tab = tab_for_kinds(layer.kinds())
+            ik_id = registration.selection_layer_id(3, key)
+            ik_layer = next((item for item in layers if item.id == ik_id), None)
+            if ik_layer is not None and "ik_handle" in ik_layer.kinds():
+                layer.requires = [ik_id]
+            layers.append(layer)
+
+    print("REGISTERED", [(item.id, item.tab, len(item.rows), item.kinds(),
+                          item.requires) for item in layers])
 
     for layer in layers:
         export = Layer(id=layer.id, tab=layer.tab, scope=layer.scope,
@@ -102,7 +134,7 @@ def main():
         store.write_layer(folder, export)
         store.update_manifest(folder, export, roots)
 
-    cmds.delete(GROUPS)
+    cmds.delete(groups)
 
     imported, import_roots = [], {}
     for path in store.list_layer_files(folder):

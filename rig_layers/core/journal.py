@@ -20,9 +20,10 @@ OP_REPARENT = 'reparent'
 OP_RENAME = 'rename'
 OP_ADD_ATTR = 'add_attr'
 OP_LOCK = 'lock'
+OP_NODE_STATE = 'node_state'
 
 REVERTIBLE = (OP_CREATE, OP_ATTR, OP_ADD_ATTR, OP_CONNECT, OP_DISCONNECT,
-              OP_REPARENT, OP_RENAME, OP_LOCK)
+              OP_REPARENT, OP_RENAME, OP_LOCK, OP_NODE_STATE)
 
 
 class JournalError(RuntimeError):
@@ -184,6 +185,12 @@ def verify(scene, journal: Journal) -> List[str]:
                     problems.append('attribute is gone: ' + op['plug'])
                 elif not scene.is_locked(op['plug']):
                     problems.append('lock removed since apply: ' + op['plug'])
+            elif kind == OP_NODE_STATE:
+                plug = op['path'] + '.nodeState'
+                if not scene.has_attr(plug):
+                    problems.append('attribute is gone: ' + plug)
+                elif int(scene.get_node_state(op['path'])) != int(op.get('after')):
+                    problems.append('node state changed since apply: ' + op['path'])
             elif kind == OP_CONNECT:
                 if not _same_plug(scene, scene.src_of(op['destination']), op['source']):
                     problems.append('connection missing: {} -> {}'.format(
@@ -223,6 +230,11 @@ def _invert(scene, op: Dict[str, Any]) -> None:
         # undoing the lock it added itself.
         if scene.has_attr(op['plug']):
             scene.set_locked(op['plug'], False)
+    elif kind == OP_NODE_STATE:
+        # Releasing a constraint only turns its nodeState off, so the inverse
+        # is putting the recorded state back. The node itself is never touched.
+        if scene.has_attr(op['path'] + '.nodeState'):
+            scene.set_node_state(op['path'], op.get('before'))
     elif kind == OP_CONNECT:
         if _same_plug(scene, scene.src_of(op['destination']), op['source']):
             scene.disconnect(op['source'], op['destination'])

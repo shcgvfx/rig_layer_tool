@@ -201,7 +201,11 @@ def _capture_groups(scene, resolver, wanted, groups, layer_id: str, tab: int,
         except KeyError:
             continue
     handles: set = set()
-    if 'ik_handle' in wanted:
+    if 'ik_handle' in wanted or 'constraint' in wanted:
+        # A pole vector constraint under an IK handle belongs to the handle
+        # row, so the handles have to be known even when the layer captures
+        # only the constraints. Without this a constraint-only layer would
+        # capture the pole vector a second time.
         for _root_key, _node_targets, rig_targets in groups:
             for path in rig_targets:
                 if scene.node_type(path) == 'ikHandle':

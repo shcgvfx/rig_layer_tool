@@ -140,7 +140,7 @@ rig_layer_tool.bat help     usage
 
 ## Usage
 
-1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind. Each root also gets a `channels` layer (`S4_<root>_channels`) listed after its per-tab layers: transform limits, locks, visibility, rotate order and the transform switches, and nothing else.
+1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind. Each root also gets a `channels` layer (`S4_<root>_channels`) listed after its per-tab layers: transform limits, locks, visibility, rotate order and the transform switches, and nothing else. Each root also gets a constraints layer (`S3_<root>_constraints`) holding only its constraint rows. It requires that root's tab 3 layer whenever that layer holds IK handles, so the constraints are applied after the handles they drive.
    Untick `Register selection with its children` to capture only the picked nodes; keep it ticked to capture everything below them.
 2. Add root keys (skeleton, system, controls, envelop) by hand or load a profile, then bring exported JSON layers back with `Import layers...`.
    `Import layers...` takes several JSON files at once from the file dialog. They are read in the order picked, and a file that cannot be read is reported and skipped. The root mapping a layer file carries (`roots`) is taken from the file, or from the `manifest.json` beside it for older files, and only keys missing from the root table are added. Moving a file on its own loses its roots, so move `manifest.json` with it.
@@ -159,6 +159,18 @@ A node that already exists gets its values updated; a node that does not is crea
 The apply order is sorted per row, not per layer. Parents and referenced targets are created first, so layers that reference each other (a controller and the joint under it) apply in one run. The `channels` rows always come last: they lock plugs, so they have to land after every row that still writes to one.
 
 Only rows whose `Pose` box is ticked get their TRS and jointOrient values applied. With it off, only the structure is applied and the pose stays as it is.
+
+## Releasing and restoring constraints
+
+`Release constraints` stops the checked constraint rows from driving without deleting or disconnecting anything: it switches each constraint node's `nodeState` off. Move the joints and controllers, then press `Restore constraints` to bring the same nodes back.
+
+- Only rows of a ticked layer whose kind is `constraint` and whose `Use` box is ticked are touched, so one constraint can be released on its own.
+- A row whose ref does not resolve to a constraint node in this scene is reported and left alone, never guessed at.
+- A node whose `nodeState` is missing, locked or already not `Normal` is reported and left alone.
+- The release is journalled like an apply, so `Restore constraints` works after a crash or a file reload.
+- `Restore constraints` reverts the newest release that has not been reverted yet; press it again to walk back to the one before it. The record `Apply next step` keeps is left alone.
+- Maya reads the released state back as `Blocking` (2), not as the written `HasNoEffect` (1), so the journal stores the value read after the write.
+- A crash between writing one node and recording it leaves that node released with no journal entry. `Restore constraints` cannot see it; put its `nodeState` back by hand.
 
 ## Recovery
 
@@ -179,7 +191,7 @@ rig_layer_tool.bat test
 python rig_layer_tool/validation/analyze_layer_order.py <layer folder>
 ```
 
-169 offline tests (135 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
+181 offline tests (147 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
 `analyze_layer_order.py` reads an exported layer folder read-only and reports the roots to restore on import, the row order and the references between layers.
 `probe_ik_in_ma.py` parses an ASCII `.ma` read-only and prints, per IK handle, the start joint, the end effector and that effector's parent.
 `probe_ma_lines.py` shows the original lines in a `.ma` that contain a given name.
@@ -191,7 +203,7 @@ Results are written to `validation/results/rig_layers_offline.json`.
 mayapy.exe rig_layer_tool/validation/test_rig_layers_dialog.py
 ```
 
-51 tests cover the button set, the tree and row columns, the export folder chooser (including a cancelled chooser and the untouched `Journal & backup folder` field), the plan text, the Apply guard conditions and the import root handling. Results are written to `validation/results/rig_layers_dialog.json`.
+60 tests cover the button set, the tree and row columns, the export folder chooser (including a cancelled chooser and the untouched `Journal & backup folder` field), the plan text, the Apply guard conditions, the import root handling, and releasing and restoring constraints against a fake scene. Results are written to `validation/results/rig_layers_dialog.json`.
 
 ### An IK handle whose end joint is the start joint
 
@@ -201,9 +213,9 @@ If the end joint is not under the start joint, the row is reported `blocked` ins
 
 The launchers were verified up to the offline path.
 
-- `run.py`: `help` 0, `selftest` 0 (169 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
+- `run.py`: `help` 0, `selftest` 0 (181 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, unknown argument 2. Given a failing python it returns that exit code unchanged (7 was checked). The launch branch was checked with a stub `MAYA_EXE` up to `start` passing `-script "<tool>\launch.mel"` exactly.
 
-**`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()` and the `.bat` → `launch.mel` start path were only exercised offline or against a stub `MAYA_EXE`.** The capture, apply and revert path was run in real Maya. `validation/maya_roundtrip/tab_apply.py` deletes the three groups of a rig and applies the layers tab by tab (691 rows, 0 skipped, no missing or extra node, no type mismatch, worst matrix difference 2.3e-09, 1791 driven plugs with 0 broken, skin weights unchanged, 2 of 2 driven keys and 85 of 85 constraints restored). A live run restored the 79 mesh shapes with no missing or extra shape and no point or UV difference; the worst normal difference was 1.1e-06, and the normal lock state differs on 77 shapes.
+**`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()` and the `.bat` → `launch.mel` start path were only exercised offline or against a stub `MAYA_EXE`.** The capture, apply and revert path was run in real Maya. `validation/maya_roundtrip/tab_apply.py` deletes the three groups of a rig and applies the layers tab by tab, now including the `channels` and `constraints` layers: 15 layer files, 1118 rows (337 / 76 / 261 / 444 per tab), 0 skipped, no missing or extra node, no type mismatch, worst matrix difference 2.2e-09, 1791 driven plugs with 0 broken, skin weights unchanged, 2 of 2 driven keys and 85 of 85 constraints restored, and the 25 hidden nodes still hidden. Every constraints layer was applied after the tab 3 layer that holds its IK handles. A live run restored the 79 mesh shapes with no missing or extra shape and no point or UV difference; the worst normal difference was 1.1e-06, and the normal lock state differs on 77 shapes.
 
-**The `channels` layer was checked offline only.** The limit leaves, the lock and unlock calls and the `setAttr` type names were measured in a standalone Maya 2027 throwaway scene, but no live rig was captured, applied and reverted with a `channels` layer.
+**The `channels` layer is no longer offline only.** The round trip above captured, applied and compared a live rig with `channels` layers in it (427 channel rows). `validation/maya_roundtrip/release_restore.py` runs `Release constraints` and `Restore constraints` against the same rig through the shipped dialog methods, with only the Qt parts replaced: 81 constraint rows in 3 layers resolved with no row left out, every node kept, the destination of a probed constraint stopped following its target while released and followed it again after the restore, every `nodeState` came back to the value it had, the worst matrix difference after the restore was 0.0, and the release journal was marked reverted. The row tables and `refresh()` were stubbed in that run, so the Qt button wiring itself is covered by the dialog suite instead.

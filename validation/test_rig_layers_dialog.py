@@ -31,6 +31,7 @@ from PySide6 import QtCore, QtWidgets
 
 from rig_layers.core import store
 from rig_layers.core.schema import Layer, Manifest, Ref, Row
+from rig_layers.core.testing import FakeScene
 from rig_layers.ui.dialog import LAYER_COLUMNS, ROW_COLUMNS, TABS, Dialog
 
 # Synthetic fixtures, not names from any production rig.
@@ -45,10 +46,11 @@ BUTTONS = (
     'Export checked', 'Export all', 'Export layer',
     'Import layers...',
     'Preview', 'Apply', 'Apply next step', 'Show plan', 'Revert...',
+    'Release constraints', 'Restore constraints',
     'Remove layer', 'Refresh', 'Close',
-    'Show this tab plan',
 )
-REMOVED_BUTTONS = ('Scan scene',)
+# One plan button covers every tab, so the per-tab one is gone.
+REMOVED_BUTTONS = ('Scan scene', 'Show this tab plan')
 
 OPTIONS = (
     'Save a scene copy before Apply (needs Maya write access)',
@@ -642,6 +644,110 @@ class RemoveLayerTests(_DialogCase):
         self.dialog.remove_layer()
         self.assertEqual(self.probe.kinds(), ['info'])
         self.assertEqual(len(self.dialog.layers), 4)
+
+
+class ConstraintReleaseTests(_DialogCase):
+    """Release turns the checked constraints off; Restore brings them back."""
+
+    NODE = SYSTEM + '|handle_grp|pc1'
+
+    def setUp(self):
+        super().setUp()
+        self.scene = FakeScene()
+        self.scene.add(RIG, 'transform')
+        self.scene.add(SKELETON, 'transform', RIG)
+        self.scene.add(SYSTEM, 'transform', RIG)
+        self.scene.add(SKELETON + '|base_jnt', 'joint', SKELETON)
+        self.scene.add(SYSTEM + '|handle_grp', 'transform', SYSTEM)
+        self.scene.add(self.NODE, 'pointConstraint', SYSTEM + '|handle_grp',
+                       attrs={'nodeState': 0}, types={'nodeState': 'enum'},
+                       extra={'targets': [SYSTEM + '|handle_grp'],
+                              'destination': SKELETON + '|base_jnt',
+                              'axes': {}, 'settings': {},
+                              'aliases': ['handle_grp_w0'], 'indices': [0]})
+        self.dialog._scene = self.scene
+        row = Row(id='constraint:system:handle_grp|pc1', kind='constraint',
+                  ref=Ref(root='system', name='pc1', type='pointConstraint',
+                          rel='handle_grp|pc1'),
+                  structure={'type': 'pointConstraint', 'name': 'pc1',
+                             'destination': Ref(root='skeleton', name='base_jnt',
+                                                type='joint',
+                                                rel='base_jnt').to_dict(),
+                             'parent': Ref(root='system', name='handle_grp',
+                                           type='transform',
+                                           rel='handle_grp').to_dict(),
+                             'targets': [], 'axes': {}, 'outputs': [],
+                             'settings': {}, 'offset_policy': 'stored'},
+                  source={'tool': 'capture'})
+        self.dialog.layers = [_layer('L10', 3, 'system', [row])]
+        self.dialog.fill_trees()
+
+    def journals(self):
+        return os.path.join(self.folder, '.rig_layers', 'journals')
+
+    def test_release_turns_the_checked_constraint_off_and_keeps_the_node(self):
+        self.dialog.release_constraints()
+        # Maya reads HasNoEffect back as Blocking.
+        self.assertEqual(self.scene.get_node_state(self.NODE), 2)
+        self.assertTrue(self.scene.exists(self.NODE))
+        self.assertIn('released 1 constraint(s)', self.log())
+
+    def test_restore_puts_the_state_back(self):
+        self.dialog.release_constraints()
+        self.dialog.restore_constraints()
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertIn('restored 1 constraint(s)', self.log())
+
+    def test_the_release_journal_is_marked_reverted_after_a_restore(self):
+        self.dialog.release_constraints()
+        self.assertEqual(len(Dialog._release_journals(self.journals())), 1)
+        self.dialog.restore_constraints()
+        self.assertEqual(Dialog._release_journals(self.journals()), [])
+
+    def test_an_unticked_row_is_left_alone(self):
+        self.select(3, 0)
+        self.dialog.tables[3].item(0, 0).setCheckState(
+            QtCore.Qt.CheckState.Unchecked)
+        self.dialog.release_constraints()
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertEqual(self.probe.kinds(), ['info'])
+
+    def test_an_unticked_layer_is_left_alone(self):
+        self.dialog.trees[3].topLevelItem(0).setCheckState(
+            0, QtCore.Qt.CheckState.Unchecked)
+        self.dialog.release_constraints()
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertEqual(self.probe.kinds(), ['info'])
+
+    def test_restore_without_a_release_only_says_so(self):
+        self.dialog.restore_constraints()
+        self.assertEqual(self.probe.kinds(), ['info'])
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+
+    def test_a_node_that_is_already_off_is_left_alone(self):
+        self.scene.set_node_state(self.NODE, 1)
+        self.dialog.release_constraints()
+        self.assertIn('left alone', self.log())
+        self.dialog.restore_constraints()
+        self.assertEqual(self.probe.kinds(), ['info', 'info'])
+        self.assertEqual(self.scene.get_node_state(self.NODE), 2)
+
+    def test_a_row_that_is_not_a_constraint_is_reported(self):
+        self.dialog.layers[0].rows[0].ref = Ref(
+            root='system', name='handle_grp', type='transform', rel='handle_grp')
+        self.dialog.fill_trees()
+        self.dialog.release_constraints()
+        self.assertIn('is a transform, not a constraint', self.log())
+        self.assertEqual(self.probe.kinds(), ['info'])
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+
+    def test_a_second_restore_has_nothing_left_to_do(self):
+        self.dialog.release_constraints()
+        self.dialog.restore_constraints()
+        self.probe.calls = []
+        self.dialog.restore_constraints()
+        self.assertEqual(self.probe.kinds(), ['info'])
+        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
 
 
 def main() -> int:

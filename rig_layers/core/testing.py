@@ -223,6 +223,21 @@ class FakeScene:
         else:
             self.nodes[node]['locked'].discard(attr)
 
+    # -------------------------------------------------------------- node state
+    # Maya normalises nodeState: writing 1 (HasNoEffect) reads back as 2
+    # (Blocking). The fake does the same, so an offline test cannot pass on a
+    # value Maya would never report.
+    _NODE_STATE_READBACK = {1: 2}
+
+    def get_node_state(self, node: str) -> int:
+        return int(self.nodes[node]['attrs'].get('nodeState', 0))
+
+    def set_node_state(self, node: str, value: int) -> None:
+        value = int(value)
+        stored = self._NODE_STATE_READBACK.get(value, value)
+        self.nodes[node]['attrs']['nodeState'] = stored
+        self.log.append('nodeState {} = {!r}'.format(node, stored))
+
     def src_of(self, plug: str) -> str:
         for source, destination in self.links:
             if destination == plug:

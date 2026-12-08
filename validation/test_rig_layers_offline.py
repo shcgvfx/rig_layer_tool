@@ -25,7 +25,8 @@ from rig_layers.core.kinds import Context
 from rig_layers.core.schema import (AMBIGUOUS, BLOCKED, DEPENDENCY_MISSING, KINDS,
                                     MISSING, OK, UNSUPPORTED, Layer, Ref, Row, SchemaError,
                                     layer_from_dict, layer_to_dict, referenced_root_keys,
-                                    tab_for_kinds, validate_layer)
+                                    STATE_ONLY_KINDS, tab_for_kinds,
+                                    validate_layer)
 from rig_layers.core.testing import FakeScene, maya_scene_stub
 from rig_layers.ui import registration
 
@@ -2005,6 +2006,174 @@ class ChannelsTests(unittest.TestCase):
         self.assertNotIn('type', calls[1][2])
         self.assertNotIn('type', calls[2][2])
         self.assertEqual(calls[3][2]['type'], 'double3')
+
+
+class ConstraintLayerTests(unittest.TestCase):
+    """Constraints are their own layer and land after the IK handles."""
+
+    def test_the_constraint_layer_id_sorts_after_the_tab_layers(self):
+        self.assertEqual(registration.constraints_layer_id('arm'), 'S3_arm_constraints')
+        self.assertGreater(registration.constraints_layer_id('arm'),
+                           registration.selection_layer_id(3, 'arm'))
+
+    def test_the_constraint_kind_belongs_to_tab_three(self):
+        self.assertEqual(tab_for_kinds(('constraint',)), 3)
+
+    def test_a_constraint_creates_its_node(self):
+        # A constraint builds its node, so it has to stay in the dependency
+        # index. Only the channel state creates nothing.
+        self.assertNotIn('constraint', STATE_ONLY_KINDS)
+        self.assertIn('channels', STATE_ONLY_KINDS)
+
+    def _handle_layer(self):
+        return Layer(id='S3_rig', tab=3, scope='rig', rows=[
+            Row(id='ik_handle:rig:h1', kind='ik_handle',
+                ref=Ref(root='rig', name='h1', type='ikHandle', rel='h1'),
+                structure={'solver': 'ikRPsolver',
+                           'start': Ref(root='rig', name='base_jnt', type='joint',
+                                        rel='base_jnt').to_dict(),
+                           'end': Ref(root='rig', name='upper_jnt', type='joint',
+                                      rel='base_jnt|upper_jnt').to_dict(),
+                           'parent': None, 'attrs': {}})])
+
+    def _constraint_layer(self):
+        # The destination is a joint the handle row also names, so the two
+        # layers point at each other and the order cannot come from the edges.
+        return Layer(id='S3_rig_constraints', tab=3, scope='rig',
+                     requires=['S3_rig'],
+                     rows=[Row(id='constraint:rig:c1', kind='constraint',
+                               ref=Ref(root='rig', name='c1',
+                                       type='parentConstraint', rel='c1'),
+                               structure={'type': 'parentConstraint', 'name': 'c1',
+                                          'destination': Ref(
+                                              root='rig', name='base_jnt',
+                                              type='joint',
+                                              rel='base_jnt').to_dict(),
+                                          'parent': None,
+                                          'targets': [{'ref': Ref(
+                                              root='rig', name='handle_grp',
+                                              type='transform',
+                                              rel='handle_grp').to_dict(),
+                                              'weight': 1.0}],
+                                          'axes': {}, 'outputs': [], 'settings': {},
+                                          'offset_policy': 'stored'})])
+
+    def test_a_constraint_layer_lands_after_the_handle_layer(self):
+        handle_layer = self._handle_layer()
+        constraint_layer = self._constraint_layer()
+        deps = apply_mod.layer_dependencies([constraint_layer, handle_layer])
+        # The requirement is the only edge: the handle rows name the joints,
+        # not the constraint node, so nothing points back.
+        self.assertIn(handle_layer.id, deps[constraint_layer.id])
+        self.assertNotIn(constraint_layer.id, deps[handle_layer.id])
+        order = [layer.id for layer in
+                 apply_mod.order_layers([constraint_layer, handle_layer])]
+        self.assertLess(order.index(handle_layer.id), order.index(constraint_layer.id))
+
+    def test_a_cycle_between_the_two_layers_is_reported_by_the_plan(self):
+        handle_layer = self._handle_layer()
+        constraint_layer = self._constraint_layer()
+        # A handle row that names the constraint node makes the two layers need
+        # each other. Neither can be built first, so the tool does not invent
+        # an order: the plan says the order between them is not forced.
+        handle_layer.rows[0].structure['curve'] = Ref(
+            root='rig', name='c1', type='parentConstraint', rel='c1').to_dict()
+        steps = apply_mod.plan_steps([constraint_layer, handle_layer])
+        by_id = {step['id']: step for step in steps}
+        self.assertEqual(by_id[constraint_layer.id]['cycle'], [handle_layer.id])
+        self.assertEqual(by_id[handle_layer.id]['cycle'], [constraint_layer.id])
+
+    def test_every_constraint_row_comes_after_every_handle_row(self):
+        handle_layer = self._handle_layer()
+        constraint_layer = self._constraint_layer()
+        plan = apply_mod.order_run([constraint_layer, handle_layer])
+        ids = [row.id for _layer, row in plan]
+        self.assertLess(ids.index('ik_handle:rig:h1'), ids.index('constraint:rig:c1'))
+
+    def test_a_constraint_only_layer_is_still_ordered_when_it_requires_nothing(self):
+        handle_layer = self._handle_layer()
+        constraint_layer = self._constraint_layer()
+        constraint_layer.requires = []
+        order = [layer.id for layer in
+                 apply_mod.order_layers([constraint_layer, handle_layer])]
+        self.assertLess(order.index(handle_layer.id), order.index(constraint_layer.id))
+
+    def test_a_node_layer_is_not_pushed_back(self):
+        node_layer = capture_skeleton(build_scene())
+        constraint_layer = self._constraint_layer()
+        order = [layer.id for layer in
+                 apply_mod.order_layers([constraint_layer, node_layer])]
+        self.assertLess(order.index(node_layer.id), order.index(constraint_layer.id))
+
+
+class NodeStateTests(unittest.TestCase):
+    """Releasing a constraint turns nodeState off and keeps the node."""
+
+    NODE = SYSTEM + '|handle_grp|pc1'
+
+    def _scene(self):
+        scene = build_scene()
+        scene.add(self.NODE, 'pointConstraint', SYSTEM + '|handle_grp',
+                  attrs={'nodeState': 0}, types={'nodeState': 'enum'},
+                  extra={'targets': [SYSTEM + '|handle_grp'],
+                         'destination': SKELETON + '|base_jnt',
+                         'axes': {}, 'settings': {}, 'aliases': ['handle_grp_w0'],
+                         'indices': [0]})
+        return scene
+
+    def _release(self, scene, folder):
+        record = journal.Journal.start(folder, 'release_constraints',
+                                       {'kind': 'release_constraints'})
+        before = scene.get_node_state(self.NODE)
+        scene.set_node_state(self.NODE, 1)
+        record.record({'op': journal.OP_NODE_STATE, 'path': self.NODE,
+                       'before': before, 'after': scene.get_node_state(self.NODE)})
+        record.close()
+        return record.path
+
+    def test_maya_reads_a_released_node_back_as_blocking(self):
+        scene = self._scene()
+        scene.set_node_state(self.NODE, 1)
+        # Writing HasNoEffect reads back as Blocking. The journal has to store
+        # the value read after the write, or verify would call every released
+        # node changed.
+        self.assertEqual(scene.get_node_state(self.NODE), 2)
+
+    def test_a_release_is_restored_without_touching_the_node(self):
+        scene = self._scene()
+        links = [list(item) for item in scene.links]
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._release(scene, folder)
+            self.assertEqual(journal.verify(scene, journal.Journal.load(path)), [])
+            result = journal.revert(scene, path)
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(scene.get_node_state(self.NODE), 0)
+        self.assertTrue(scene.exists(self.NODE))
+        self.assertEqual([list(item) for item in scene.links], links)
+
+    def test_a_state_changed_by_hand_stops_a_plain_restore(self):
+        scene = self._scene()
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._release(scene, folder)
+            scene.set_node_state(self.NODE, 0)
+            problems = journal.verify(scene, journal.Journal.load(path))
+            self.assertTrue(any('node state changed since apply' in item
+                                for item in problems), problems)
+            with self.assertRaises(journal.JournalError):
+                journal.revert(scene, path)
+            forced = journal.revert(scene, path, force=True)
+        self.assertTrue(forced['forced'])
+
+    def test_a_deleted_node_is_reported_instead_of_crashing(self):
+        scene = self._scene()
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._release(scene, folder)
+            scene.delete([self.NODE])
+            problems = journal.verify(scene, journal.Journal.load(path))
+            self.assertTrue(any('attribute is gone' in item for item in problems), problems)
+            # Nothing is left to restore, and the restore must not raise.
+            result = journal.revert(scene, path, force=True)
+        self.assertEqual(result['failed'], [])
 
 
 def main() -> int:

@@ -12,6 +12,7 @@ from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 SELECTION_PREFIX = 'S'
 CHANNELS_SUFFIX = 'channels'
+CONSTRAINTS_SUFFIX = 'constraints'
 
 
 def selection_layer_id(tab: int, root_key: str) -> str:
@@ -26,6 +27,16 @@ def channels_layer_id(root_key: str) -> str:
     the last layer of a set.
     """
     return '{}{}_{}_{}'.format(SELECTION_PREFIX, 4, root_key, CHANNELS_SUFFIX)
+
+
+def constraints_layer_id(root_key: str) -> str:
+    """Layer id Register selection uses for the constraints of one root.
+
+    It sorts after the per-tab layers of the same root. The layer also
+    requires the tab 3 layer that holds the IK handles: a constraint drives
+    the node an IK handle already solved, so it has to be applied after it.
+    """
+    return '{}{}_{}_{}'.format(SELECTION_PREFIX, 3, root_key, CONSTRAINTS_SUFFIX)
 
 
 def _ref_matches(path: str, ref: Dict[str, Any]) -> bool:

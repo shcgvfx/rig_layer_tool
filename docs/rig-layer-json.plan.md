@@ -197,7 +197,7 @@ rig_layer_tool/
 
 - 상단: `Journal & backup folder` 입력창 + `Browse...`
 - 루트 표: 열 `Root key` / `Scene path`. 버튼 `Add root from selection`, `Remove root`, `Load profile...`
-- 탭 영역: 좌측 레이어 트리(열 `Use` / `Layer` / `Scope` / `Rows` / `Requires` / `Status`), 우측 행 테이블(열 `Use` / `Pose` / `Kind` / `Name` / `Type` / `Detail` / `Status` / `Reason`). 탭마다 `Apply this tab only`, `Show this tab plan`
+- 탭 영역: 좌측 레이어 트리(열 `Use` / `Layer` / `Scope` / `Rows` / `Requires` / `Status`), 우측 행 테이블(열 `Use` / `Pose` / `Kind` / `Name` / `Type` / `Detail` / `Status` / `Reason`). 탭마다 `Apply this tab only`
 - 옵션 체크박스: `Save a scene copy before Apply`, `Register selection with its children`, `Create missing boundary parents`, `Create missing parent groups`, `Skip rows that fail instead of rolling back`
 - 버튼 줄 두 개와 하단 로그
 
@@ -207,12 +207,15 @@ rig_layer_tool/
 - Export: `Export checked`, `Export all`, `Export layer`
 - Import: `Import layers...`
 - Apply: `Preview`, `Apply`, `Apply next step`, `Show plan`, `Revert...`
+- Constraints: `Release constraints`, `Restore constraints`
 - 오른쪽 끝: `Remove layer`, `Refresh`, `Close`
 
 조작 의미:
 
 - 체크 해제 또는 `Delete` 키 = **대기 목록에서만 제거**. 씬은 변하지 않는다.
-- `Preview`, `Show plan`, `Show this tab plan` 은 씬을 변경하지 않는다.
+- `Preview`, `Show plan` 은 씬을 변경하지 않는다. 계획 버튼은 전체 계획 하나뿐이고, 탭별 계획은 `show_plan(tab)` 메서드로만 남는다.
+- `Release constraints` = 체크한 레이어의 체크한 `constraint` 행만 `nodeState` 를 꺼서 구동을 멈춘다. 노드는 지우지도 연결을 끊지도 않는다. 조인트와 컨트롤러를 움직인 뒤 `Restore constraints` 로 되돌린다.
+- `Restore constraints` = 되돌리지 않은 해제 저널 중 가장 최근 하나만 되돌린다. 한 번 더 누르면 그 앞의 해제로 넘어간다. `Apply next step` 의 단계 기록은 건드리지 않는다.
 - `Apply` = 체크된 유효 행만, 의존성 순서로, undo 청크 하나로 적용.
 - `Apply next step` = 레이어 파일 하나씩, 의존성 순서로. 단계마다 저널이 따로 남는다.
 - 탭 Apply = 그 탭에 있는 체크된 레이어와 행만 한 번에.
@@ -240,7 +243,9 @@ import rig_layers; rig_layers.launch()
 
 ## 6. 캡처·적용 흐름과 롤백 정책
 
-**캡처**: `Register selection` 이 아웃라이너 선택을 루트에 매핑하고, 탭마다 `DEFAULT_KINDS` 의 kind 로 `capture_paths` 를 호출한다. 선택이 어떤 루트에도 들지 않으면 루트 키를 만들어 넣는다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)를 `('channels',)` kind 로 따로 캡처해 덧붙인다. 같은 노드가 두 선택 그룹에 들면 한 번만 기록한다. 캡처는 씬을 변경하지 않는다.
+**캡처**: `Register selection` 이 아웃라이너 선택을 루트에 매핑하고, 탭마다 `DEFAULT_KINDS` 의 kind 로 `capture_paths` 를 호출한다. 선택이 어떤 루트에도 들지 않으면 루트 키를 만들어 넣는다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)를 `('channels',)` kind 로 따로 캡처해 덧붙이고, 이어서 제약 전용 레이어(`S3_<root>_constraints`)를 `('constraint',)` kind 로 캡처해 덧붙인다. 같은 노드가 두 선택 그룹에 들면 한 번만 기록한다. 캡처는 씬을 변경하지 않는다.
+
+제약 레이어는 같은 루트의 탭 3 레이어(`S3_<root>`)에 `ik_handle` kind 가 있을 때만 그 레이어를 `requires` 로 갖는다. 제약은 IK 핸들이 이미 푼 노드를 구동하므로 핸들보다 뒤에 적용되어야 하고, 이 간선이 없으면 제약 레이어가 먼저 돌 수 있다. `constraint` 는 노드를 만드는 kind 이므로 `STATE_ONLY_KINDS` 에 넣지 않는다. 넣으면 의존성 인덱스에서 빠지고 정렬이 무너진다.
 
 **Export**: 내보낼 레이어와 행을 정하고, 누를 때 고른 폴더에 레이어 파일과 매니페스트를 원자적으로 쓴다. 씬을 변경하지 않는다.
 
@@ -250,11 +255,17 @@ import rig_layers; rig_layers.launch()
 
 1. `order_layers` — `requires` 와 행이 참조하는 노드 간선으로 레이어를 위상 정렬한다. 서로를 참조하는 두 레이어는 정렬할 수 없으므로 입력 순서를 유지한다.
 2. `_base_order` — 행을 kind 순서(`APPLY_ORDER`), 루트 상대 깊이, id 순으로 정렬한다.
-3. `_order_by_refs` — 부모와 참조 대상이 먼저 만들어지도록 실행 전체를 행 단위로 다시 정렬한다. 레이어 단위로 정렬하면 서로를 필요로 하는 두 레이어에서 한쪽을 잃는다. 참조 순환은 풀지 않고 기본 순서를 유지한다. `channels` 처럼 노드를 만들지 않는 행은 간선이 없어서 부모를 기다리는 행보다 먼저 통과하므로, 정렬 결과의 뒤로 따로 보낸다. 이 행은 플러그를 잠그므로 아직 값을 써야 하는 행보다 먼저 오면 안 된다.
+3. `_order_by_refs` — 부모와 참조 대상이 먼저 만들어지도록 실행 전체를 행 단위로 다시 정렬한다. 레이어 단위로 정렬하면 서로를 필요로 하는 두 레이어에서 한쪽을 잃는다. 참조 순환은 풀지 않고 기본 순서를 유지한다. `channels` 처럼 노드를 만들지 않는 행은 간선이 없어서 부모를 기다리는 행보다 먼저 통과하므로, 정렬 결과의 뒤로 따로 보낸다. 이 행은 플러그를 잠그므로 아직 값을 써야 하는 행보다 먼저 오면 안 된다. `constraint` 행도 같은 규칙으로 뒤로 밀고, `order_layers` 의 `ready.sort` 와 순환 폴백에도 같은 규칙(`_adds_relations_only`)을 쓴다. 최종 결과를 다시 배열하지는 않는다. 핸들 행이 존재하지 않는 제약을 참조하게 만들어 더 나빠지기 때문이다.
 
 **롤백 정책**: 기본값은 `on_error='skip'` 이다. 적용 중 예외가 나면 그 행만 `blocked` 로 보고하고 건너뛰며 나머지 행은 그대로 적용된다. `Skip rows that fail instead of rolling back` 을 끄면(`on_error='rollback'`) 예외 시 `end_undo()` + `undo_last()` 로 트랜잭션 전체를 되돌리고 저널에 reverted 표시를 남긴 뒤 예외를 다시 올린다. 어느 경우든 적용은 `begin_undo(TRANSACTION)` 한 청크다.
 
 **저널**: 변경은 씬에 반영되기 전에 JSONL 로 먼저 기록된다. `Revert...` 는 저널을 역순으로 되돌린다. 이미 되돌린 저널은 다시 되돌릴 수 없고, 씬이 저널과 다르면 강제 확인을 받는다.
+
+**제약 해제와 복구**: `node_state` op 가 저널에 추가된다. `before` 는 해제 전 값, `after` 는 **쓴 값이 아니라 다시 읽은 값**이다. Maya 는 `nodeState` 1(HasNoEffect)을 2(Blocking)로 정규화해서 돌려주기 때문에, 쓴 값을 그대로 기록하면 `verify` 가 해제한 노드마다 "changed since apply" 로 보고한다. `verify` 는 `nodeState` 가 사라졌거나 값이 달라졌으면 문제로 보고하고, `_invert` 는 노드가 남아 있을 때만 `before` 값을 되써 넣는다. 노드 자체는 해제·복구 어느 쪽에서도 건드리지 않는다.
+
+해제 대상은 체크한 레이어의 `kind == 'constraint'` 이면서 `Use` 가 켜진 행뿐이다. 각 행의 `ref` 를 `Resolver` 로 해석하고, 해석된 노드가 실제로 제약 타입일 때만 대상으로 삼는다. `nodeState` 가 없거나 잠겨 있거나 이미 0 이 아닌 노드는 사유와 함께 남겨 둔다. 해제는 `release_constraints` kind 를 저널 헤더에 기록하므로 `Restore constraints` 는 Apply 저널과 섞이지 않고 해제 저널만 찾는다.
+
+저널 op 는 `node_state` 하나뿐이고 `after` 를 다시 읽어야 하므로, 이 op 만은 씬을 바꾼 **뒤에** 기록한다. 쓰기와 기록 사이에서 크래시가 나면 노드 하나가 Restore 가 볼 수 없는 채로 해제된 상태로 남는다.
 
 **적용 후 검증**: 적용 단계는 씬을 다시 측정하지 않는다. `Refresh` 와 `Preview` 가 상태를 다시 계산해 보여준다.
 

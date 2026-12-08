@@ -146,7 +146,7 @@ rig_layer_tool.bat help     사용법
 
 ## 사용
 
-1. 아웃라이너에서 노드를 고르고 `Register selection` 을 누른다. 선택한 노드가 어떤 루트에도 들지 않으면 루트 키를 자동으로 만들어 넣고, 종류별 레이어를 채운다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)가 하나 더 붙는다. 트랜스폼 Limit, 잠금, visibility, rotateOrder, 트랜스폼 스위치만 담는다.
+1. 아웃라이너에서 노드를 고르고 `Register selection` 을 누른다. 선택한 노드가 어떤 루트에도 들지 않으면 루트 키를 자동으로 만들어 넣고, 종류별 레이어를 채운다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)가 하나 더 붙는다. 트랜스폼 Limit, 잠금, visibility, rotateOrder, 트랜스폼 스위치만 담는다. 그리고 루트마다 제약 전용 레이어(`S3_<root>_constraints`)도 하나 더 붙는다. 제약 행만 담고, 같은 루트의 탭 3 레이어에 IK 핸들이 들어 있으면 그 레이어를 `requires` 로 갖는다. 그래서 제약이 구동하는 핸들보다 뒤에 적용된다.
    `Register selection with its children` 을 끄면 고른 노드만 들어가고, 켜 두면 하위 전체가 들어간다.
 2. 루트 키(skeleton, system, controls, envelop)를 직접 넣거나 프로필을 불러온 뒤, export 해 둔 JSON 레이어를 다시 불러올 수 있다.
    `Import layers...` 는 파일 대화상자에서 여러 JSON 을 한 번에 고를 수 있다. 고른 순서대로 읽고, 읽지 못한 파일만 보고하고 건너뛴다. 레이어 파일이 가진 루트 매핑(`roots`)을, 구버전 파일이면 같은 폴더의 `manifest.json` 에서 가져와 루트 표에 없는 키만 넣는다. 파일만 다른 폴더로 옮기면 루트 정보를 잃으므로 `manifest.json` 과 함께 옮긴다.
@@ -165,6 +165,18 @@ rig_layer_tool.bat help     사용법
 적용 순서는 레이어 단위가 아니라 행 단위로 정렬한다. 부모와 참조 대상이 먼저 만들어지므로, 서로를 참조하는 레이어(컨트롤러와 그 아래 조인트)도 한 번에 적용된다. `channels` 행은 항상 맨 뒤에 온다. 플러그를 잠그므로 아직 값을 써야 하는 행보다 먼저 오면 안 된다.
 
 `Pose` 체크가 켜진 행만 TRS 와 jointOrient 값을 적용한다. 꺼 두면 구조만 적용되고 포즈는 그대로다.
+
+## 제약 해제와 복구
+
+`Release constraints` 는 체크한 제약 행의 구동을 멈춘다. 지우거나 연결을 끊지 않고 각 제약 노드의 `nodeState` 만 끈다. 조인트와 컨트롤러를 움직인 뒤 `Restore constraints` 를 누르면 같은 노드가 그대로 돌아온다.
+
+- 체크한 레이어의 `constraint` kind 행 중 `Use` 가 켜진 행만 건드린다. 그래서 제약 하나만 따로 해제할 수 있다.
+- `ref` 가 이 씬의 제약 노드로 해석되지 않는 행은 추측하지 않고 보고만 한다.
+- `nodeState` 가 없거나 잠겨 있거나 이미 `Normal` 이 아닌 노드는 보고만 하고 그대로 둔다.
+- 해제도 적용처럼 저널에 남으므로, 크래시나 파일 리로드 뒤에도 `Restore constraints` 가 동작한다.
+- `Restore constraints` 는 되돌리지 않은 해제 중 가장 최근 하나만 되돌린다. 한 번 더 누르면 그 앞의 해제로 넘어간다. `Apply next step` 의 단계 기록은 건드리지 않는다.
+- Maya 는 해제 상태를 쓴 값 `HasNoEffect`(1)가 아니라 `Blocking`(2)으로 돌려준다. 그래서 저널에는 쓴 값이 아니라 다시 읽은 값을 남긴다.
+- 노드 하나를 쓰고 기록하기 전에 크래시가 나면, 그 노드는 저널에 없이 해제된 채로 남는다. `Restore constraints` 는 그것을 볼 수 없으므로 `nodeState` 를 직접 되돌린다.
 
 ## 복구
 
@@ -185,7 +197,7 @@ rig_layer_tool.bat test
 python rig_layer_tool/validation/analyze_layer_order.py <레이어 폴더>
 ```
 
-오프라인 169개 테스트(`test_rig_layers_offline.py` 135개, `test_rig_layers_dependencies.py` 34개)가 가짜 씬으로 캡처, 적용, 저널, 되돌리기를 검증한다.
+오프라인 181개 테스트(`test_rig_layers_offline.py` 147개, `test_rig_layers_dependencies.py` 34개)가 가짜 씬으로 캡처, 적용, 저널, 되돌리기를 검증한다.
 `analyze_layer_order.py` 는 내보낸 레이어 폴더를 읽기 전용으로 검사해, import 때 복원할 루트와 행 순서, 레이어 간 참조를 보고한다.
 `probe_ik_in_ma.py` 는 ASCII `.ma` 를 읽기 전용으로 파싱해 IK 핸들마다 시작 조인트, 끝 이펙터, 그 이펙터의 부모를 출력한다.
 `probe_ma_lines.py` 는 `.ma` 에서 특정 이름이 들어간 원본 줄을 보여준다.
@@ -197,7 +209,7 @@ python rig_layer_tool/validation/analyze_layer_order.py <레이어 폴더>
 mayapy.exe rig_layer_tool/validation/test_rig_layers_dialog.py
 ```
 
-버튼 구성, 트리와 행의 열, export 폴더 선택(취소한 경우와 `Journal & backup folder` 필드가 그대로 남는 경우 포함), 계획 텍스트, Apply 진입 조건, import 루트 처리까지 51개를 검증한다. 결과는 `validation/results/rig_layers_dialog.json` 에 기록된다.
+버튼 구성, 트리와 행의 열, export 폴더 선택(취소한 경우와 `Journal & backup folder` 필드가 그대로 남는 경우 포함), 계획 텍스트, Apply 진입 조건, import 루트 처리, 그리고 가짜 씬에 대한 제약 해제·복구까지 60개를 검증한다. 결과는 `validation/results/rig_layers_dialog.json` 에 기록된다.
 
 ### 끝 조인트가 시작 조인트와 같은 IK 핸들
 
@@ -209,16 +221,23 @@ Maya 는 이때 `endEffector` 에 조인트를 넘기면 `<시작 조인트> is 
 
 실행 파일은 오프라인 경로까지 검증했다.
 
-- `run.py`: `help` 0, `selftest` 0(169 통과), `show`/`install`/`uninstall`/인자 없음 2(Maya 필요 안내),
+- `run.py`: `help` 0, `selftest` 0(181 통과), `show`/`install`/`uninstall`/인자 없음 2(Maya 필요 안내),
   모르는 명령 2. 폴더 탐색은 `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path` 순서로 확인했다.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, 모르는 인자 2. 실패하는 python 을 주면 그 종료 코드를
   그대로 돌려준다(7 확인). launch 분기는 `MAYA_EXE` 을 스텁으로 바꿔 `start` 가
   `-script "<tool>\launch.mel"` 을 정확히 넘기는 것까지 확인했다.
 
 **`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()`, `.bat` → `launch.mel` 시작 경로는 오프라인 또는 스텁 `MAYA_EXE` 로만 확인했다.** 캡처·적용·되돌리기 경로는 실제 Maya 에서 실행했다.
-`validation/maya_roundtrip/tab_apply.py` 가 리그의 3그룹을 지우고 탭 단위로 레이어를 적용한다(691행, 건너뜀 0,
-누락·초과 노드 0, 타입 불일치 0, 최대 매트릭스 차이 2.3e-09, 구동 플러그 1791개 중 끊김 0, 스킨 웨이트 변화 없음,
-드리븐 키 2/2, 제약 85/85 복원). 라이브 실행에서 메시 셰이프 79개를 복원했고 누락·초과 셰이프 0, 포인트·UV 차이 0,
-최대 노멀 차이 1.1e-06, 노멀 잠금 상태가 다른 셰이프 77개였다.
+`validation/maya_roundtrip/tab_apply.py` 가 리그의 3그룹을 지우고 탭 단위로 레이어를 적용한다. 이제 `channels` 와
+`constraints` 레이어도 포함한다. 레이어 파일 15개, 1118행(탭별 337 / 76 / 261 / 444), 건너뜀 0, 누락·초과 노드 0,
+타입 불일치 0, 최대 매트릭스 차이 2.2e-09, 구동 플러그 1791개 중 끊김 0, 스킨 웨이트 변화 없음, 드리븐 키 2/2,
+제약 85/85 복원, 숨겨진 노드 25개 그대로. 제약 레이어는 모두 자기 루트의 IK 핸들을 담은 탭 3 레이어보다 뒤에 적용됐다.
+라이브 실행에서 메시 셰이프 79개를 복원했고 누락·초과 셰이프 0, 포인트·UV 차이 0, 최대 노멀 차이 1.1e-06,
+노멀 잠금 상태가 다른 셰이프 77개였다.
 
-**`channels` 레이어는 오프라인으로만 검증했다.** Limit 리프, 잠금·해제 호출, `setAttr` type 이름은 독립 실행한 Maya 2027 throwaway 씬에서 실측했지만, `channels` 레이어를 포함해 실제 리그를 캡처·적용·되돌린 적은 없다.
+**`channels` 레이어는 이제 오프라인만이 아니다.** 위 왕복 검증이 `channels` 레이어(channels 행 427개)를 포함한 실제 리그를
+캡처·적용·비교했다. `validation/maya_roundtrip/release_restore.py` 는 같은 리그에서 `Release constraints` 와
+`Restore constraints` 를 실제 다이얼로그 메서드로 실행한다(Qt 부분만 대체). 제약 레이어 3개의 제약 행 81개가 하나도
+빠짐없이 해석됐고, 노드는 전부 그대로 남았고, 확인용 제약의 목적지는 해제 중에는 타깃을 따라가지 않다가 복구 후 다시
+따라갔고, `nodeState` 는 전부 원래 값으로 돌아왔고, 복구 후 최대 매트릭스 차이는 0.0 이었고, 해제 저널에는 reverted
+표시가 남았다. 이 실행에서는 행 테이블과 `refresh()` 를 대체했으므로, Qt 버튼 배선 자체는 다이얼로그 테스트가 맡는다.

@@ -16,6 +16,7 @@ from ..core import apply as apply_mod
 from ..core import capture as capture_mod
 from ..core import diff, journal, store
 from ..core.identity import Resolver
+from ..core.scene import CONSTRAINT_TYPES
 from ..core.schema import OK, Layer, referenced_root_keys, tab_for_kinds
 from . import registration
 
@@ -24,8 +25,16 @@ TABS = ((1, 'Joint'), (2, 'Joint + Controller'),
 LAYER_COLUMNS = ('Use', 'Layer', 'Scope', 'Rows', 'Requires', 'Status')
 ROW_COLUMNS = ('Use', 'Pose', 'Kind', 'Name', 'Type', 'Detail', 'Status', 'Reason')
 DEFAULT_KINDS = {1: ('joint', 'transform'), 2: ('controller',),
-                 3: ('constraint', 'ik_handle', 'locator', 'connection', 'utility'),
+                 3: ('ik_handle', 'locator', 'connection', 'utility'),
                  4: ('driven_key', 'mesh', 'skin')}
+
+# Releasing a constraint switches its nodeState off instead of touching the
+# node. 0 is Normal and 1 is HasNoEffect, which Maya reads back as 2.
+NORMAL_STATE = 0
+RELEASED_STATE = 1
+# Journal header kind that marks a release, so Restore finds it among the Apply
+# journals that share the same folder.
+RELEASE_KIND = 'release_constraints'
 
 
 class Dialog(QtWidgets.QDialog):
@@ -150,6 +159,9 @@ class Dialog(QtWidgets.QDialog):
                          ('Apply next step', self.apply_step),
                          ('Show plan', lambda: self.show_plan()),
                          ('Revert...', self.revert)))
+        self._add_stage(apply_row, 'Constraints',
+                        (('Release constraints', self.release_constraints),
+                         ('Restore constraints', self.restore_constraints)))
         apply_row.addStretch(1)
         for title, slot in (('Remove layer', self.remove_layer),
                             ('Refresh', self.refresh), ('Close', self.close)):
@@ -191,10 +203,7 @@ class Dialog(QtWidgets.QDialog):
         apply_button = QtWidgets.QPushButton('Apply this tab only')
         apply_button.clicked.connect(lambda _checked=False, tab=tab: self.apply_tab(tab))
         self.tab_buttons[tab] = apply_button
-        plan_button = QtWidgets.QPushButton('Show this tab plan')
-        plan_button.clicked.connect(lambda _checked=False, tab=tab: self.show_plan(tab))
         tab_row.addWidget(apply_button)
-        tab_row.addWidget(plan_button)
         tab_row.addStretch(1)
         page_layout.addLayout(tab_row)
         return page
@@ -223,6 +232,10 @@ class Dialog(QtWidgets.QDialog):
         aliases = self.profile.get('aliases') or {}
         return Resolver(self.scene(), self.roots(), aliases,
                         bool(self.profile.get('strip_numeric_suffix', False)))
+
+    def _journal_folder(self) -> str:
+        """Where Apply, Release and Revert keep their journals."""
+        return os.path.join(self.folder(), '.rig_layers', 'journals')
 
     def apply_options(self) -> Dict[str, object]:
         """Options shared by the status pass and by Apply, so Preview matches Apply."""
@@ -419,6 +432,28 @@ class Dialog(QtWidgets.QDialog):
                     include_descendants=self.include_children.isChecked())
                 if layer.rows:
                     layer.tab = tab_for_kinds(layer.kinds())
+                    self.layers = [item for item in self.layers if item.id != layer.id]
+                    self.layers.append(layer)
+                    self._registered[layer.id] = key
+                    created.append('{} ({} rows)'.format(layer.id, len(layer.rows)))
+                # The constraints are their own layer and come after the IK
+                # handles: a constraint drives the node an IK handle already
+                # solved, so the tab 3 layer holding the handles is a
+                # requirement of this one. A constraint layer on its own would
+                # otherwise be free to run first.
+                layer_id = registration.constraints_layer_id(key)
+                layer = capture_mod.capture_paths(
+                    self.scene(), resolver, paths, ('constraint',), layer_id, 3, key,
+                    name_policy={'suffixes': self.profile.get('suffixes') or {}},
+                    profile=self.profile,
+                    include_descendants=self.include_children.isChecked())
+                if layer.rows:
+                    layer.tab = tab_for_kinds(layer.kinds())
+                    ik_id = registration.selection_layer_id(3, key)
+                    ik_layer = next((item for item in self.layers
+                                     if item.id == ik_id), None)
+                    if ik_layer is not None and 'ik_handle' in ik_layer.kinds():
+                        layer.requires = [ik_id]
                     self.layers = [item for item in self.layers if item.id != layer.id]
                     self.layers.append(layer)
                     self._registered[layer.id] = key
@@ -834,7 +869,7 @@ class Dialog(QtWidgets.QDialog):
     def _apply_options(self, backup_name: str) -> Dict[str, object]:
         folder = self.folder()
         options: Dict[str, object] = {
-            'journal_dir': os.path.join(folder, '.rig_layers', 'journals'),
+            'journal_dir': self._journal_folder(),
             'on_error': 'skip' if self.skip_errors.isChecked() else 'rollback',
             'create_boundary': self.create_boundary.isChecked(),
             'create_parents': self.create_parents.isChecked()}
@@ -965,8 +1000,160 @@ class Dialog(QtWidgets.QDialog):
         self._step_done.append(layer.id)
         self.refresh()
 
+    # ---------------------------------------------------- constraint release
+    def constraint_targets(self) -> Tuple[List[str], List[str]]:
+        """Scene paths of the checked constraint rows, and why the rest were left.
+
+        Only rows of a ticked layer with Use ticked are considered, so one
+        constraint can be released on its own. A row whose ref does not resolve
+        to a constraint node in this scene is reported, never guessed at.
+        """
+        for tab, _title in TABS:
+            self.sync_table_state(self.tables[tab])
+        layers, _row_ids = self.checked_rows()
+        resolver = self.resolver()
+        paths: List[str] = []
+        notes: List[str] = []
+        for layer in layers:
+            for row in layer.rows:
+                if row.kind != 'constraint' or not row.use:
+                    continue
+                if row.ref is None:
+                    notes.append('{}: the row has no ref'.format(row.id))
+                    continue
+                resolution = resolver.resolve(row.ref)
+                if not resolution.ok or not resolution.path:
+                    notes.append('{}: {}'.format(
+                        row.id, resolution.reason or resolution.status))
+                    continue
+                path = resolution.path
+                if path in paths:
+                    continue
+                try:
+                    node_type = self.scene().node_type(path)
+                except Exception as error:
+                    notes.append('{}: {}'.format(row.id, error))
+                    continue
+                if node_type not in CONSTRAINT_TYPES:
+                    notes.append('{}: {} is a {}, not a constraint'.format(
+                        row.id, path, node_type))
+                    continue
+                paths.append(path)
+        return paths, notes
+
+    def release_constraints(self) -> None:
+        """Stop the checked constraints from driving, keeping every node.
+
+        nodeState is switched off instead of deleting or disconnecting anything,
+        so joints and controllers can be moved and Restore constraints brings
+        the same nodes back. The release is journalled, so it survives a crash
+        and a file reload the way Apply does.
+        """
+        paths, notes = self.constraint_targets()
+        scene = self.scene()
+        targets: List[Tuple[str, int]] = []
+        for path in paths:
+            plug = path + '.nodeState'
+            try:
+                if not scene.has_attr(plug):
+                    notes.append('{}: no nodeState attribute'.format(path))
+                    continue
+                if scene.is_locked(plug):
+                    notes.append('{}: nodeState is locked'.format(path))
+                    continue
+                before = scene.get_node_state(path)
+            except Exception as error:
+                notes.append('{}: {}'.format(path, error))
+                continue
+            if before != NORMAL_STATE:
+                notes.append('{}: nodeState is already {}; left alone'.format(path, before))
+                continue
+            targets.append((path, before))
+        if not targets:
+            for note in notes:
+                self.say('release: ' + note)
+            QtWidgets.QMessageBox.information(
+                self, 'Release constraints',
+                'No checked constraint row points at a constraint that can be released.')
+            return
+        record = journal.Journal.start(self._journal_folder(), RELEASE_KIND,
+                                       {'kind': RELEASE_KIND})
+        released: List[str] = []
+        failed: List[str] = []
+        scene.begin_undo(RELEASE_KIND)
+        try:
+            for path, before in targets:
+                try:
+                    scene.set_node_state(path, RELEASED_STATE)
+                    # The value Maya reports back, not the one written: nodeState
+                    # 1 reads back as 2 and Revert compares against this. It is
+                    # recorded after the write for that reason, so a crash between
+                    # the two leaves one node released that Restore cannot see.
+                    record.record({'op': journal.OP_NODE_STATE, 'path': path,
+                                   'before': before,
+                                   'after': scene.get_node_state(path)})
+                    released.append(path)
+                except Exception as error:
+                    failed.append('{}: {}'.format(path, error))
+        finally:
+            scene.end_undo()
+            record.close()
+        self.say('released {} constraint(s) to nodeState {}; {} left alone, {} failed; '
+                 'journal {}'.format(len(released), RELEASED_STATE, len(notes),
+                                     len(failed), os.path.basename(record.path)))
+        for note in notes + failed:
+            self.say('   ' + note)
+        self.refresh()
+
+    @staticmethod
+    def _release_journals(folder: str) -> List[str]:
+        """Release journals that have not been reverted, oldest first."""
+        found: List[str] = []
+        for path in journal.Journal.list_journals(folder):
+            if os.path.exists(path + '.reverted'):
+                continue
+            try:
+                with open(path, 'r', encoding='utf-8') as handle:
+                    header = json.loads(handle.readline() or '{}')
+            except (OSError, ValueError):
+                continue
+            if (header.get('op') == 'header'
+                    and (header.get('data') or {}).get('kind') == RELEASE_KIND):
+                found.append(path)
+        return found
+
+    def restore_constraints(self) -> None:
+        """Put back the newest release, one journal at a time.
+
+        Only the newest unreverted release journal is restored, so a second
+        press walks back to the one before it. The record Apply next step keeps
+        is left alone: releasing a constraint is not a layer run.
+        """
+        folder = self._journal_folder()
+        paths = self._release_journals(folder)
+        if not paths:
+            QtWidgets.QMessageBox.information(
+                self, 'Restore constraints', 'No release to restore in ' + folder)
+            return
+        path = paths[-1]
+        try:
+            report = journal.revert(self.scene(), path)
+        except journal.JournalError as error:
+            answer = QtWidgets.QMessageBox.question(
+                self, 'Restore constraints', '{}\n\nForce the restore anyway?'.format(error))
+            if answer != QtWidgets.QMessageBox.StandardButton.Yes:
+                return
+            report = journal.revert(self.scene(), path, force=True)
+        self.say('restored {} constraint(s) from {}; failed {}'.format(
+            len(report['reverted']), os.path.basename(path), len(report['failed'])))
+        for item in report['failed'][:10]:
+            self.say('   restore failed: {}'.format(item['error']))
+        if report['failed']:
+            self.say('   the journal stays open, so Restore constraints tries it again')
+        self.refresh()
+
     def revert(self) -> None:
-        folder = os.path.join(self.folder(), '.rig_layers', 'journals')
+        folder = self._journal_folder()
         paths = journal.Journal.list_journals(folder)
         if not paths:
             QtWidgets.QMessageBox.information(self, 'Revert', 'No journal in ' + folder)

@@ -187,6 +187,20 @@ class MayaScene:
     def set_locked(self, plug: str, locked: bool) -> None:
         self.cmds.setAttr(plug, lock=bool(locked))
 
+    # -------------------------------------------------------------- node state
+    def get_node_state(self, node: str) -> int:
+        """nodeState as Maya reports it, not as it was written.
+
+        Maya normalises the value: writing 1 (HasNoEffect) reads back as 2
+        (Blocking). A journal therefore has to store what this returns after a
+        write, or its verify would report every released node as changed.
+        """
+        return int(self.cmds.getAttr(node + '.nodeState'))
+
+    def set_node_state(self, node: str, value: int) -> None:
+        """Write nodeState. No type flag: Maya 2027 refuses -type for an enum."""
+        self.cmds.setAttr(node + '.nodeState', int(value))
+
     def src_of(self, plug: str) -> str:
         return self.cmds.connectionInfo(plug, sourceFromDestination=True) or ''
 

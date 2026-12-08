@@ -89,11 +89,26 @@ def layer_dependencies(layers: Sequence[Layer]) -> Dict[str, set]:
     return deps
 
 
+def _adds_relations_only(layer: Layer) -> bool:
+    """True when a layer only adds relations to nodes other layers build.
+
+    A layer holding nothing but constraints has to be applied after the layer
+    that builds the IK handles, and a layer that carries the channel state has
+    to come last of all because it locks plugs. Neither creates a node the
+    other waits for, and a constraint names its destination, so the reference
+    edges point both ways and the order cannot come from them.
+    """
+    kinds = {row.kind for row in layer.rows}
+    return bool(kinds) and kinds <= ({'constraint'} | set(STATE_ONLY_KINDS))
+
+
 def order_layers(layers: Sequence[Layer]) -> List[Layer]:
     """Layers in an order that can be applied: requirements and references first.
 
     The input order is kept wherever nothing forces a change, so the dialog's
-    tab order still decides between independent layers.
+    tab order still decides between independent layers. A layer that only adds
+    relations is pushed behind the layers it reads, because the reference edges
+    between them run in both directions and cannot order them.
     """
     deps = layer_dependencies(layers)
     ordered: List[Layer] = []
@@ -102,8 +117,16 @@ def order_layers(layers: Sequence[Layer]) -> List[Layer]:
     while remaining:
         ready = [layer for layer in remaining if deps[layer.id] <= done]
         if not ready:
-            # A reference cycle cannot be ordered; keep the input order.
-            ready = [remaining[0]]
+            # A reference cycle cannot be ordered. Take the first layer that is
+            # not relation-only, so a layer that only reads the nodes the
+            # others build still waits for them. When every remaining layer is
+            # relation-only the input order decides.
+            ready = [layer for layer in remaining
+                     if not _adds_relations_only(layer)][:1]
+            if not ready:
+                ready = [remaining[0]]
+        # A stable sort: layers of the same rank keep the order they came in.
+        ready.sort(key=lambda layer: _adds_relations_only(layer))
         taken = {layer.id for layer in ready}
         ordered.extend(ready)
         done |= taken
@@ -229,14 +252,27 @@ def _order_by_refs(pairs: List[Tuple[Layer, Row]]) -> List[Tuple[Layer, Row]]:
                 if candidate != row.id:
                     found.add(candidate)
         parents[row.id] = {item for item in found if item in present}
+    def relation_only(row: Row) -> bool:
+        # The same rule the layer order uses, applied to one row. A constraint
+        # row and a channel state row read nodes the other rows build, and a
+        # reference cycle between them cannot order them.
+        return row.kind == 'constraint' or row.kind in STATE_ONLY_KINDS
+
     ordered: List[Tuple[Layer, Row]] = []
     done: set = set()
     remaining = list(pairs)
     while remaining:
         ready = [pair for pair in remaining if parents[pair[1].id] <= done]
         if not ready:
-            # A reference cycle cannot be ordered; keep the base order.
-            ready = [remaining[0]]
+            # A reference cycle cannot be ordered. Take the first row that is
+            # not relation-only, so a row that only reads the nodes the others
+            # build still waits for them.
+            ready = [pair for pair in remaining
+                     if not relation_only(pair[1])][:1]
+            if not ready:
+                ready = [remaining[0]]
+        # A stable sort: rows of the same rank keep the base order.
+        ready.sort(key=lambda pair: relation_only(pair[1]))
         taken = {pair[1].id for pair in ready}
         ordered.extend(ready)
         done |= taken
