@@ -25,7 +25,7 @@ from rig_layers.core.kinds import Context
 from rig_layers.core.schema import (AMBIGUOUS, BLOCKED, DEPENDENCY_MISSING, KINDS,
                                     MISSING, OK, UNSUPPORTED, Layer, Ref, Row, SchemaError,
                                     layer_from_dict, layer_to_dict, referenced_root_keys,
-                                    validate_layer)
+                                    tab_for_kinds, validate_layer)
 from rig_layers.core.testing import FakeScene, maya_scene_stub
 from rig_layers.ui import registration
 
@@ -809,6 +809,16 @@ class SelectionRegistrationTests(unittest.TestCase):
 
     def test_layer_id_format(self):
         self.assertEqual(registration.selection_layer_id(3, 'arm'), 'S3_arm')
+
+    def test_the_channel_layer_id_sorts_after_the_tab_layers(self):
+        # Register selection lists the channel state last, so its id has to sort
+        # after every per-tab layer of the same root.
+        self.assertEqual(registration.channels_layer_id('arm'), 'S4_arm_channels')
+        self.assertGreater(registration.channels_layer_id('arm'),
+                           registration.selection_layer_id(4, 'arm'))
+
+    def test_the_channel_kind_belongs_to_tab_four(self):
+        self.assertEqual(tab_for_kinds(('channels',)), 4)
 
     def test_only_registered_layers_containing_the_selection_are_removed(self):
         layers = self._layers()
@@ -1712,6 +1722,289 @@ class MeshGeometryTests(unittest.TestCase):
             self.assertTrue(target.exists(self.BOX_PATH))
             self.assertTrue(any('without its mesh shapes' in note
                                 for note in report.notes), report.notes)
+
+
+class ChannelsTests(unittest.TestCase):
+    """Channel state: transform limits, locks, visibility, rotate order.
+
+    The channel state is a layer of its own so it can be applied after every
+    pose row. Locks are only ever added, which is what makes a second Apply
+    report the node rows it locked as blocked.
+    """
+
+    LIMIT_PARENTS = ('minTransLimit', 'maxTransLimit', 'minRotLimit', 'maxRotLimit',
+                     'minScaleLimit', 'maxScaleLimit')
+    LIMIT_ENABLE_PARENTS = ('minTransLimitEnable', 'maxTransLimitEnable',
+                           'minRotLimitEnable', 'maxRotLimitEnable',
+                           'minScaleLimitEnable', 'maxScaleLimitEnable')
+    JOINT = SKELETON + '|base_jnt'
+    UPPER = SKELETON + '|base_jnt|upper_jnt'
+
+    def _with_channel_attrs(self, scene, path, node_type='joint'):
+        """Give one node the limit and switch attributes Maya really has."""
+        node = scene.nodes[path]
+        for parent in self.LIMIT_PARENTS:
+            for axis in 'XYZ':
+                name = parent.replace('Limit', axis + 'Limit')
+                node['attrs'][name] = 0.0 if parent.startswith('min') else 1.0
+                node['types'][name] = 'double'
+        for parent in self.LIMIT_ENABLE_PARENTS:
+            for axis in 'XYZ':
+                name = parent.replace('LimitEnable', axis + 'LimitEnable')
+                node['attrs'][name] = False
+                node['types'][name] = 'bool'
+        node['attrs']['inheritsTransform'] = True
+        node['types']['inheritsTransform'] = 'bool'
+        if node_type == 'joint':
+            node['attrs']['segmentScaleCompensate'] = True
+            node['types']['segmentScaleCompensate'] = 'bool'
+        return path
+
+    def _source(self):
+        scene = build_scene()
+        self._with_channel_attrs(scene, self.JOINT)
+        self._with_channel_attrs(scene, self.UPPER)
+        scene.set_attr(self.JOINT + '.minTransXLimit', -3.0)
+        scene.set_attr(self.JOINT + '.minTransXLimitEnable', True)
+        scene.set_attr(self.JOINT + '.rotateOrder', 2)
+        scene.set_attr(self.JOINT + '.visibility', False)
+        scene.set_attr(self.JOINT + '.segmentScaleCompensate', False)
+        scene.set_attr(self.JOINT + '.rotateX', 45.0)
+        scene.set_attr(self.JOINT + '.jointOrient', [10.0, 20.0, 30.0])
+        scene.set_locked(self.JOINT + '.translateX', True)
+        scene.set_locked(self.JOINT + '.scale', True)
+        return scene
+
+    def _target(self):
+        scene = build_scene()
+        self._with_channel_attrs(scene, self.JOINT)
+        self._with_channel_attrs(scene, self.UPPER)
+        # A different state from the source, so every write is visible.
+        scene.set_attr(self.JOINT + '.minTransXLimit', 0.0)
+        scene.set_attr(self.JOINT + '.minTransXLimitEnable', False)
+        scene.set_attr(self.JOINT + '.rotateOrder', 0)
+        scene.set_attr(self.JOINT + '.visibility', True)
+        scene.set_attr(self.JOINT + '.segmentScaleCompensate', True)
+        scene.set_attr(self.JOINT + '.rotateX', 0.0)
+        scene.set_attr(self.JOINT + '.jointOrient', [0.0, 0.0, 0.0])
+        return scene
+
+    def _capture(self, scene, layer_id='S4_skeleton_channels'):
+        return capture_mod.capture_paths(
+            scene, resolver_for(scene), [SKELETON], ('channels',), layer_id, 4,
+            'skeleton', name_policy={'suffixes': {}}, profile={},
+            include_descendants=True)
+
+    def _apply(self, scene, layers, folder):
+        return apply_mod.apply_rows(scene, layers, resolver_for(scene),
+                                    options={'journal_dir': folder})
+
+    def test_capture_records_limits_switches_order_and_locks(self):
+        layer = self._capture(self._source())
+        row = layer.row_by_id('channels:skeleton:base_jnt')
+        self.assertIsNotNone(row)
+        structure = row.structure
+        self.assertEqual(structure['node_kind'], 'joint')
+        self.assertEqual(structure['rotate_order'], 2)
+        self.assertFalse(structure['visibility'])
+        self.assertFalse(structure['segment_scale_compensate'])
+        self.assertTrue(structure['inherits_transform'])
+        self.assertEqual(sorted(structure['limits']),
+                         sorted(self.LIMIT_PARENTS + self.LIMIT_ENABLE_PARENTS))
+        self.assertEqual(structure['limits']['minTransLimit'][0], -3.0)
+        self.assertEqual(structure['limits']['minTransLimitEnable'],
+                         [True, False, False])
+        self.assertEqual(structure['locks'], {'translateX': True, 'scale': True})
+
+    def test_capture_does_not_touch_the_scene(self):
+        scene = self._source()
+        before = scene.snapshot()
+        self._capture(scene)
+        self.assertEqual(scene.snapshot(), before)
+
+    def test_apply_writes_the_range_before_the_enable(self):
+        layer = self._capture(self._source())
+        target = self._target()
+        with tempfile.TemporaryDirectory() as folder:
+            report = self._apply(target, [layer], folder)
+            self.assertEqual(report.skipped, [])
+        self.assertEqual(target.get_attr(self.JOINT + '.minTransXLimit'), -3.0)
+        self.assertTrue(target.get_attr(self.JOINT + '.minTransXLimitEnable'))
+        writes = [line for line in target.log
+                  if line.startswith('attr ' + self.JOINT + '.minTransXLimit')]
+        self.assertLess(
+            writes.index('attr ' + self.JOINT + '.minTransXLimit = -3.0'),
+            writes.index('attr ' + self.JOINT + '.minTransXLimitEnable = True'))
+
+    def test_apply_never_unlocks_a_plug_the_layer_did_not_lock(self):
+        layer = self._capture(self._source())
+        target = self._target()
+        target.set_locked(self.JOINT + '.rotateY', True)
+        with tempfile.TemporaryDirectory() as folder:
+            report = self._apply(target, [layer], folder)
+            ops = journal.Journal.load(report.journal_path).ops
+        self.assertTrue(target.is_locked(self.JOINT + '.translateX'))
+        self.assertTrue(target.is_locked(self.JOINT + '.scale'))
+        # Already locked by the scene and not in the layer: it stays locked.
+        self.assertTrue(target.is_locked(self.JOINT + '.rotateY'))
+        self.assertNotIn(self.JOINT + '.rotateY', [op.get('plug') for op in ops])
+
+    def test_pose_off_skips_the_values_but_still_locks(self):
+        layer = self._capture(self._source())
+        for row in layer.rows:
+            row.pose = False
+        target = self._target()
+        with tempfile.TemporaryDirectory() as folder:
+            self._apply(target, [layer], folder)
+        self.assertEqual(target.get_attr(self.JOINT + '.minTransXLimit'), 0.0)
+        self.assertEqual(target.get_attr(self.JOINT + '.rotateOrder'), 0)
+        self.assertTrue(target.is_locked(self.JOINT + '.translateX'))
+        self.assertTrue(target.is_locked(self.JOINT + '.scale'))
+
+    def test_rotate_order_is_written_and_the_rotation_written_back(self):
+        layer = self._capture(self._source())
+        target = self._target()
+        target.set_attr(self.JOINT + '.rotate', [1.0, 2.0, 3.0])
+        target.set_attr(self.JOINT + '.rotateX', 1.0)
+        target.set_attr(self.JOINT + '.rotateY', 2.0)
+        target.set_attr(self.JOINT + '.rotateZ', 3.0)
+        target.set_attr(self.JOINT + '.jointOrient', [4.0, 5.0, 6.0])
+        with tempfile.TemporaryDirectory() as folder:
+            report = self._apply(target, [layer], folder)
+            plugs = [op.get('plug')
+                     for op in journal.Journal.load(report.journal_path).ops]
+        self.assertEqual(target.get_attr(self.JOINT + '.rotateOrder'), 2)
+        self.assertEqual(target.get_attr(self.JOINT + '.rotate'), [1.0, 2.0, 3.0])
+        self.assertEqual(target.get_attr(self.JOINT + '.jointOrient'), [4.0, 5.0, 6.0])
+        self.assertTrue(any('written back' in note for note in report.notes),
+                        report.notes)
+        self.assertIn(self.JOINT + '.rotateOrder', plugs)
+        self.assertNotIn(self.JOINT + '.rotate', plugs)
+        self.assertNotIn(self.JOINT + '.jointOrient', plugs)
+
+    def test_revert_unlocks_only_what_the_tool_locked(self):
+        layer = self._capture(self._source())
+        target = self._target()
+        target.set_locked(self.JOINT + '.rotateY', True)
+        with tempfile.TemporaryDirectory() as folder:
+            report = self._apply(target, [layer], folder)
+            result = journal.revert(target, report.journal_path)
+        self.assertEqual(result['failed'], [])
+        self.assertFalse(target.is_locked(self.JOINT + '.translateX'))
+        self.assertFalse(target.is_locked(self.JOINT + '.scale'))
+        self.assertTrue(target.is_locked(self.JOINT + '.rotateY'))
+        self.assertEqual(target.get_attr(self.JOINT + '.rotateOrder'), 0)
+        self.assertEqual(target.get_attr(self.JOINT + '.minTransXLimit'), 0.0)
+        self.assertFalse(target.get_attr(self.JOINT + '.minTransXLimitEnable'))
+
+    def test_a_driven_or_locked_plug_is_skipped_with_a_note(self):
+        layer = self._capture(self._source())
+        target = self._target()
+        target.add(SYSTEM + '|driver_grp', 'transform', SYSTEM,
+                   attrs={'translateX': 1.0}, types={'translateX': 'double'})
+        target.connect(SYSTEM + '|driver_grp.translateX',
+                       self.JOINT + '.minTransXLimit')
+        target.set_locked(self.JOINT + '.minTransYLimit', True)
+        with tempfile.TemporaryDirectory() as folder:
+            report = self._apply(target, [layer], folder)
+        # The row still lands: one unwritable plug does not block the rest.
+        self.assertEqual(report.skipped, [])
+        self.assertTrue(target.is_locked(self.JOINT + '.translateX'))
+        self.assertTrue(any('is driven' in note for note in report.notes),
+                        report.notes)
+        self.assertTrue(any('is locked' in note for note in report.notes),
+                        report.notes)
+
+    def test_a_state_layer_is_never_the_layer_a_node_waits_for(self):
+        source = self._source()
+        node_layer = capture_skeleton(source)
+        state_layer = self._capture(source)
+        # A connection row points at a node the state layer also reads.
+        node_layer.rows.append(Row(
+            id='connection:driver->base', kind='connection',
+            structure={'source': {'ref': Ref(root='system', name='handle_grp',
+                                            type='transform',
+                                            rel='handle_grp').to_dict(),
+                                  'attr': 'translateX'},
+                       'destination': {'ref': Ref(root='skeleton', name='base_jnt',
+                                                  type='joint',
+                                                  rel='base_jnt').to_dict(),
+                                       'attr': 'translateX'}}))
+        deps = apply_mod.layer_dependencies([node_layer, state_layer])
+        self.assertNotIn(state_layer.id, deps[node_layer.id])
+        order = [layer.id for layer in
+                 apply_mod.order_layers([node_layer, state_layer])]
+        self.assertLess(order.index(node_layer.id), order.index(state_layer.id))
+
+    def test_the_state_rows_land_after_every_row_that_writes_a_node(self):
+        source = self._source()
+        node_layer = capture_skeleton(source)
+        state_layer = self._capture(source)
+        plan = apply_mod.order_run([node_layer, state_layer])
+        positions = {row.id: index for index, (_layer, row) in enumerate(plan)}
+        node_ids = [row.id for row in node_layer.rows]
+        state_ids = [row.id for row in state_layer.rows]
+        self.assertTrue(node_ids and state_ids)
+        # A state row has no parent to wait for, so without an explicit rule it
+        # slips ahead of a node row that is still waiting for its own parent.
+        self.assertLess(max(positions[item] for item in node_ids),
+                        min(positions[item] for item in state_ids))
+
+    def test_a_state_layer_is_not_reported_as_the_owner_of_a_node(self):
+        source = self._source()
+        node_layer = capture_skeleton(source)
+        state_layer = self._capture(source)
+        outside = apply_mod.external_refs([node_layer, state_layer], [node_layer])
+        self.assertEqual(outside.get(node_layer.id, {}), {})
+
+    def test_a_parent_and_its_child_in_one_selection_give_one_row_each(self):
+        scene = self._source()
+        layer = capture_mod.capture_paths(
+            scene, resolver_for(scene), [SKELETON, self.JOINT], ('channels',),
+            'S4_skeleton_channels', 4, 'skeleton', name_policy={'suffixes': {}},
+            profile={}, include_descendants=True)
+        ids = [row.id for row in layer.rows]
+        self.assertEqual(len(ids), len(set(ids)))
+        validate_layer(layer)
+
+    def test_the_layer_file_round_trips(self):
+        layer = self._capture(self._source())
+        again = layer_from_dict(layer_to_dict(layer))
+        self.assertEqual([row.id for row in again.rows], [row.id for row in layer.rows])
+        self.assertEqual(again.rows[0].structure, layer.rows[0].structure)
+
+    def test_a_second_apply_reports_the_rows_the_locks_now_block(self):
+        """Locks are never released, so a second run reports what it blocked.
+
+        This is the cost of "lock only, never unlock": the channel state has to
+        be applied last, and once it lands the node rows it locked come back as
+        blocked on the next run.
+        """
+        source = self._source()
+        node_layer = capture_skeleton(source)
+        state_layer = self._capture(source)
+        target = build_scene()
+        for path in (self.JOINT, self.UPPER):
+            self._with_channel_attrs(target, path)
+        with tempfile.TemporaryDirectory() as folder:
+            first = self._apply(target, [node_layer, state_layer], folder)
+            self.assertEqual(first.skipped, [])
+            second = self._apply(target, [node_layer, state_layer], folder)
+        blocked = {item['id'] for item in second.skipped}
+        self.assertIn('joint:skeleton:base_jnt', blocked)
+
+    def test_a_scalar_is_never_written_with_a_type_flag(self):
+        with maya_scene_stub() as (scene, cmds):
+            scene.set_attr('|a.translateX', 1.0, type='doubleLinear')
+            scene.set_attr('|a.visibility', False, type='bool')
+            scene.set_attr('|a.rotateOrder', 2, type='enum')
+            scene.set_attr('|a.translate', [1.0, 2.0, 3.0], type='double3')
+        calls = [call for call in cmds.calls if call[0] == 'setAttr']
+        self.assertEqual(len(calls), 4)
+        self.assertNotIn('type', calls[0][2])
+        self.assertNotIn('type', calls[1][2])
+        self.assertNotIn('type', calls[2][2])
+        self.assertEqual(calls[3][2]['type'], 'double3')
 
 
 def main() -> int:

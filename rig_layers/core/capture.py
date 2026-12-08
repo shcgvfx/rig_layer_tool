@@ -329,6 +329,28 @@ def _capture_groups(scene, resolver, wanted, groups, layer_id: str, tab: int,
                         seen_rows.add(row.id)
                         rows.append(row)
 
+    if 'channels' in wanted:
+        # The channel state of every captured node, as rows of their own. They
+        # come last so a layer lists the pose rows first and the state around
+        # them after.
+        seen_channels: set = set()
+        for root_key, node_targets, _rig_targets in groups:
+            ctx.root_key = root_key
+            for path in node_targets:
+                if path in seen_channels:
+                    # A selection can list a parent and its child, so the same
+                    # node can arrive twice. Two rows with one id would make the
+                    # layer file fail to load.
+                    continue
+                kind = classify(scene, path)
+                if kind is None or kind not in NODE_KINDS:
+                    continue
+                seen_channels.add(path)
+                row = guarded(path, lambda p=path, k=kind: kinds.handler('channels').capture(
+                    scene, p, ctx, k))
+                if row is not None:
+                    rows.append(row)
+
     note = ''
     if skipped:
         note = 'skipped {} item(s) during capture: {}'.format(

@@ -11,11 +11,21 @@ from __future__ import annotations
 from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 SELECTION_PREFIX = 'S'
+CHANNELS_SUFFIX = 'channels'
 
 
 def selection_layer_id(tab: int, root_key: str) -> str:
     """Layer id Register selection uses for one tab of one root."""
     return '{}{}_{}'.format(SELECTION_PREFIX, tab, root_key)
+
+
+def channels_layer_id(root_key: str) -> str:
+    """Layer id Register selection uses for the channel state of one root.
+
+    It sorts after the per-tab layers of the same root, so the channel state is
+    the last layer of a set.
+    """
+    return '{}{}_{}_{}'.format(SELECTION_PREFIX, 4, root_key, CHANNELS_SUFFIX)
 
 
 def _ref_matches(path: str, ref: Dict[str, Any]) -> bool:

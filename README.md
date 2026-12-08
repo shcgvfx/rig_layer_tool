@@ -19,8 +19,8 @@ Read this before the first export. The tool restores structure and pose, not the
 
 | Area | Limit |
 |---|---|
-| Values | Only `translate`, `rotate`, `scale` and `jointOrient` are stored. The `visibility` and `rotateOrder` values are not, so a node hidden by hand comes back visible. |
-| Locks | Captured for information only; never applied and never removed. A row that writes to a locked plug, or to a plug that is already driven, is reported `blocked`. |
+| Values | A node row stores only `translate`, `rotate`, `scale` and `jointOrient`. The `visibility`, `rotateOrder`, `segmentScaleCompensate`, `inheritsTransform` and transform limit values travel on the `channels` layer of the same root instead. |
+| Locks | A `channels` layer locks the plugs it recorded, and only ever locks: a plug the scene already locks stays locked, and a plug the layer did not record is never unlocked. Revert unlocks only what the run added. The recorded set is `translate`, `rotate`, `scale`, `jointOrient` and `visibility` with their XYZ children; a lock on a limit leaf or a custom attribute is not captured. Because a lock is never released, a second Apply reports the node rows it locked as `blocked`. |
 | Constraints | Only `parentConstraint`, `pointConstraint`, `orientConstraint`, `scaleConstraint`, `aimConstraint` and `poleVectorConstraint`. Any other type is `unsupported`. |
 | Animation | Driven keys only. Time-based keyframes (`animCurveTA`, `animCurveTL`, `animCurveUT`, …) are never captured and have no kind. |
 | Utility nodes | Constraint nodes, `ikHandle`, `ikEffector`, `skinCluster`, `dagPose`, `objectSet`, `shadingEngine`, `unitConversion`, `timeToUnitConversion`, `time1` and every `animCurve*` are never captured as utility rows, because another row kind owns them or Maya recreates them. The bind pose is therefore not stored. |
@@ -33,7 +33,7 @@ Read this before the first export. The tool restores structure and pose, not the
 ### What Apply never does
 
 - It never overwrites a destination that is locked or already driven; the row is reported and skipped.
-- It never unlocks a plug behind your back.
+- It never unlocks a plug behind your back. Revert is the one place that unlocks, and only a lock the run added itself.
 - It never changes the scene on Export, Import, Preview or `Show plan`; only Apply, the tab Apply, `Apply next step` and `Revert...` do.
 
 ## Layout
@@ -140,7 +140,7 @@ rig_layer_tool.bat help     usage
 
 ## Usage
 
-1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind.
+1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind. Each root also gets a `channels` layer (`S4_<root>_channels`) listed after its per-tab layers: transform limits, locks, visibility, rotate order and the transform switches, and nothing else.
    Untick `Register selection with its children` to capture only the picked nodes; keep it ticked to capture everything below them.
 2. Add root keys (skeleton, system, controls, envelop) by hand or load a profile, then bring exported JSON layers back with `Import layers...`.
    `Import layers...` takes several JSON files at once from the file dialog. They are read in the order picked, and a file that cannot be read is reported and skipped. The root mapping a layer file carries (`roots`) is taken from the file, or from the `manifest.json` beside it for older files, and only keys missing from the root table are added. Moving a file on its own loses its roots, so move `manifest.json` with it.
@@ -156,7 +156,7 @@ With `Create missing boundary parents` on, a boundary group outside every root t
 
 A node that already exists gets its values updated; a node that does not is created. When there is no exact relative path, a node is looked up by leaf name inside the same root, but if that node is not under the expected parent it is treated as a different node: it is not reused, and a new node is created at the exact path. That is what keeps a rig with the same name at two depths from moving the wrong node. Even so, if a reparent target is its own child, the row is reported `blocked` and skipped (the whole transaction is not rolled back).
 
-The apply order is sorted per row, not per layer. Parents and referenced targets are created first, so layers that reference each other (a controller and the joint under it) apply in one run.
+The apply order is sorted per row, not per layer. Parents and referenced targets are created first, so layers that reference each other (a controller and the joint under it) apply in one run. The `channels` rows always come last: they lock plugs, so they have to land after every row that still writes to one.
 
 Only rows whose `Pose` box is ticked get their TRS and jointOrient values applied. With it off, only the structure is applied and the pose stays as it is.
 
@@ -179,7 +179,7 @@ rig_layer_tool.bat test
 python rig_layer_tool/validation/analyze_layer_order.py <layer folder>
 ```
 
-152 offline tests (118 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
+169 offline tests (135 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
 `analyze_layer_order.py` reads an exported layer folder read-only and reports the roots to restore on import, the row order and the references between layers.
 `probe_ik_in_ma.py` parses an ASCII `.ma` read-only and prints, per IK handle, the start joint, the end effector and that effector's parent.
 `probe_ma_lines.py` shows the original lines in a `.ma` that contain a given name.
@@ -201,7 +201,9 @@ If the end joint is not under the start joint, the row is reported `blocked` ins
 
 The launchers were verified up to the offline path.
 
-- `run.py`: `help` 0, `selftest` 0 (152 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
+- `run.py`: `help` 0, `selftest` 0 (169 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, unknown argument 2. Given a failing python it returns that exit code unchanged (7 was checked). The launch branch was checked with a stub `MAYA_EXE` up to `start` passing `-script "<tool>\launch.mel"` exactly.
 
 **`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()` and the `.bat` → `launch.mel` start path were only exercised offline or against a stub `MAYA_EXE`.** The capture, apply and revert path was run in real Maya. `validation/maya_roundtrip/tab_apply.py` deletes the three groups of a rig and applies the layers tab by tab (691 rows, 0 skipped, no missing or extra node, no type mismatch, worst matrix difference 2.3e-09, 1791 driven plugs with 0 broken, skin weights unchanged, 2 of 2 driven keys and 85 of 85 constraints restored). A live run restored the 79 mesh shapes with no missing or extra shape and no point or UV difference; the worst normal difference was 1.1e-06, and the normal lock state differs on 77 shapes.
+
+**The `channels` layer was checked offline only.** The limit leaves, the lock and unlock calls and the `setAttr` type names were measured in a standalone Maya 2027 throwaway scene, but no live rig was captured, applied and reverted with a `channels` layer.

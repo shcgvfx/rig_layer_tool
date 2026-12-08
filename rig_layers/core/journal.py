@@ -19,9 +19,10 @@ OP_DISCONNECT = 'disconnect'
 OP_REPARENT = 'reparent'
 OP_RENAME = 'rename'
 OP_ADD_ATTR = 'add_attr'
+OP_LOCK = 'lock'
 
 REVERTIBLE = (OP_CREATE, OP_ATTR, OP_ADD_ATTR, OP_CONNECT, OP_DISCONNECT,
-              OP_REPARENT, OP_RENAME)
+              OP_REPARENT, OP_RENAME, OP_LOCK)
 
 
 class JournalError(RuntimeError):
@@ -178,6 +179,11 @@ def verify(scene, journal: Journal) -> List[str]:
                 if not scene.has_attr(op['path'] + '.' + op['attr']):
                     problems.append('added attribute is gone: {}.{}'.format(
                         op['path'], op['attr']))
+            elif kind == OP_LOCK:
+                if not scene.has_attr(op['plug']):
+                    problems.append('attribute is gone: ' + op['plug'])
+                elif not scene.is_locked(op['plug']):
+                    problems.append('lock removed since apply: ' + op['plug'])
             elif kind == OP_CONNECT:
                 if not _same_plug(scene, scene.src_of(op['destination']), op['source']):
                     problems.append('connection missing: {} -> {}'.format(
@@ -212,6 +218,11 @@ def _invert(scene, op: Dict[str, Any]) -> None:
         plug = op['path'] + '.' + op['attr']
         if scene.has_attr(plug):
             scene.remove_attr(op['path'], op['attr'])
+    elif kind == OP_LOCK:
+        # Apply only ever locks, so the inverse is the one unlock this tool does:
+        # undoing the lock it added itself.
+        if scene.has_attr(op['plug']):
+            scene.set_locked(op['plug'], False)
     elif kind == OP_CONNECT:
         if _same_plug(scene, scene.src_of(op['destination']), op['source']):
             scene.disconnect(op['source'], op['destination'])

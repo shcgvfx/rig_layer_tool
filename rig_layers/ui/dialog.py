@@ -408,6 +408,21 @@ class Dialog(QtWidgets.QDialog):
                     self.layers.append(layer)
                     self._registered[layer.id] = key
                     created.append('{} ({} rows)'.format(layer.id, len(layer.rows)))
+                # The channel state is its own layer, listed last, so limits,
+                # locks, visibility and the rotate order travel with the set
+                # without touching the node rows that own the pose.
+                layer_id = registration.channels_layer_id(key)
+                layer = capture_mod.capture_paths(
+                    self.scene(), resolver, paths, ('channels',), layer_id, 4, key,
+                    name_policy={'suffixes': self.profile.get('suffixes') or {}},
+                    profile=self.profile,
+                    include_descendants=self.include_children.isChecked())
+                if layer.rows:
+                    layer.tab = tab_for_kinds(layer.kinds())
+                    self.layers = [item for item in self.layers if item.id != layer.id]
+                    self.layers.append(layer)
+                    self._registered[layer.id] = key
+                    created.append('{} ({} rows)'.format(layer.id, len(layer.rows)))
         except Exception as error:
             self.say('register failed: {}'.format(error))
             return

@@ -157,7 +157,7 @@ class Context:
         return plug, OK, ''
 
 
-from . import nodes, rig, skin, utility  # noqa: E402  (registration needs Context first)
+from . import channels, nodes, rig, skin, utility  # noqa: E402  (registration needs Context first)
 
 for _kind in nodes.NODE_KINDS:
     register(_kind, nodes)
@@ -165,3 +165,4 @@ for _kind in ('constraint', 'ik_handle', 'connection', 'driven_key'):
     register(_kind, rig)
 register('utility', utility)
 register('skin', skin)
+register('channels', channels)

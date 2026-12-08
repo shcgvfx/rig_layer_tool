@@ -106,6 +106,9 @@
 | `driven_key` | `driver`(`ref` + `attr`), `driven`(`ref` + `attr`), `curve_type`, `keys[]`, `pre_infinity`, `post_infinity` | 없음 |
 | `utility` | `path`, `type`, `name`, `parent`, `attrs` | 없음 |
 | `skin` | `name`, `geometry`, `influences[]`, `weights` | 없음 |
+| `channels` | `node_kind`, `rotate_order`, `visibility`, `segment_scale_compensate`, `inherits_transform`, `limits`(Limit 부모 12개 → 각각 3값), `locks`(잠긴 플러그 이름) | 없음 |
+
+`channels` 행은 `ref` 가 필수이고 노드를 만들지 않는다. Limit 값은 12개 부모 compound 가 아니라 36개 리프 속성으로 읽고 쓴다. Enable 부모 compound 는 `setAttr(type='bool')` 가 실패하고 `getAttr` 가 중첩 시퀀스를 돌려주기 때문이다. `locks` 는 잠그기만 하고 풀지 않으며, 잠금 적용은 `pose` 와 무관하다.
 
 `utility` 와 `skin` 행은 `ref` 가 없다. `utility` 는 루트 밖 의존성 노드를 절대 경로로 저장하고, `skin` 은 `skinCluster` 를 이름으로 저장한다. `constraint` payload 의 `offset_policy` 는 캡처 시 `stored` 로 고정된다.
 
@@ -155,6 +158,7 @@ rig_layer_tool/
         rig.py              constraint, ik_handle, connection, driven_key
         skin.py             skin
         utility.py          utility
+        channels.py         channels
       adapters/
         __init__.py
         common.py           제약 레코드 → 행 공통 변환
@@ -187,7 +191,7 @@ rig_layer_tool/
 | 1 Joint | `joint`, `transform` |
 | 2 Joint + Controller | + `controller` |
 | 3 + Constraint / IK / Locator | + `locator`, `constraint`, `ik_handle`, `connection`, `utility` |
-| 4 + Driven key / Aux mesh | + `driven_key`, `mesh`, `skin` |
+| 4 + Driven key / Aux mesh | + `driven_key`, `mesh`, `skin`, `channels` |
 
 레이아웃:
 
@@ -236,7 +240,7 @@ import rig_layers; rig_layers.launch()
 
 ## 6. 캡처·적용 흐름과 롤백 정책
 
-**캡처**: `Register selection` 이 아웃라이너 선택을 루트에 매핑하고, 탭마다 `DEFAULT_KINDS` 의 kind 로 `capture_paths` 를 호출한다. 선택이 어떤 루트에도 들지 않으면 루트 키를 만들어 넣는다. 캡처는 씬을 변경하지 않는다.
+**캡처**: `Register selection` 이 아웃라이너 선택을 루트에 매핑하고, 탭마다 `DEFAULT_KINDS` 의 kind 로 `capture_paths` 를 호출한다. 선택이 어떤 루트에도 들지 않으면 루트 키를 만들어 넣는다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)를 `('channels',)` kind 로 따로 캡처해 덧붙인다. 같은 노드가 두 선택 그룹에 들면 한 번만 기록한다. 캡처는 씬을 변경하지 않는다.
 
 **Export**: 내보낼 레이어와 행을 정하고, 누를 때 고른 폴더에 레이어 파일과 매니페스트를 원자적으로 쓴다. 씬을 변경하지 않는다.
 
@@ -246,7 +250,7 @@ import rig_layers; rig_layers.launch()
 
 1. `order_layers` — `requires` 와 행이 참조하는 노드 간선으로 레이어를 위상 정렬한다. 서로를 참조하는 두 레이어는 정렬할 수 없으므로 입력 순서를 유지한다.
 2. `_base_order` — 행을 kind 순서(`APPLY_ORDER`), 루트 상대 깊이, id 순으로 정렬한다.
-3. `_order_by_refs` — 부모와 참조 대상이 먼저 만들어지도록 실행 전체를 행 단위로 다시 정렬한다. 레이어 단위로 정렬하면 서로를 필요로 하는 두 레이어에서 한쪽을 잃는다. 참조 순환은 풀지 않고 기본 순서를 유지한다.
+3. `_order_by_refs` — 부모와 참조 대상이 먼저 만들어지도록 실행 전체를 행 단위로 다시 정렬한다. 레이어 단위로 정렬하면 서로를 필요로 하는 두 레이어에서 한쪽을 잃는다. 참조 순환은 풀지 않고 기본 순서를 유지한다. `channels` 처럼 노드를 만들지 않는 행은 간선이 없어서 부모를 기다리는 행보다 먼저 통과하므로, 정렬 결과의 뒤로 따로 보낸다. 이 행은 플러그를 잠그므로 아직 값을 써야 하는 행보다 먼저 오면 안 된다.
 
 **롤백 정책**: 기본값은 `on_error='skip'` 이다. 적용 중 예외가 나면 그 행만 `blocked` 로 보고하고 건너뛰며 나머지 행은 그대로 적용된다. `Skip rows that fail instead of rolling back` 을 끄면(`on_error='rollback'`) 예외 시 `end_undo()` + `undo_last()` 로 트랜잭션 전체를 되돌리고 저널에 reverted 표시를 남긴 뒤 예외를 다시 올린다. 어느 경우든 적용은 `begin_undo(TRANSACTION)` 한 청크다.
 

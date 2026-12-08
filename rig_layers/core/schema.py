@@ -13,7 +13,14 @@ FORMAT_LAYER = 'mca_rig_layer'
 VERSION = 1
 
 KINDS = ('joint', 'transform', 'controller', 'locator', 'constraint',
-         'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin')
+         'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin',
+         'channels')
+
+# Kinds that create nothing: they only read the state of a node another row
+# owns. A layer holding such rows must never be treated as the layer that
+# creates that node, or everything that points at the node would be ordered
+# before it and the state row would run first.
+STATE_ONLY_KINDS = ('channels',)
 
 PENDING = 'pending'
 OK = 'ok'
@@ -33,14 +40,18 @@ TAB_KINDS = {
     3: ('joint', 'transform', 'controller', 'locator', 'constraint',
         'ik_handle', 'connection', 'utility'),
     4: ('joint', 'transform', 'controller', 'locator', 'constraint',
-        'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin'),
+        'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin',
+        'channels'),
 }
 
 # Kinds applied after plain nodes, in this order, inside one layer. A utility
 # node has to exist before the connection or constraint weight that reads it,
-# and a skin cluster before the driven keys that ride on its geometry.
+# and a skin cluster before the driven keys that ride on its geometry. The
+# channel state comes last: it locks plugs, and a lock would block every row
+# that still has to write to them.
 APPLY_ORDER = ('joint', 'transform', 'controller', 'locator', 'mesh', 'utility',
-               'ik_handle', 'constraint', 'skin', 'connection', 'driven_key')
+               'ik_handle', 'constraint', 'skin', 'connection', 'driven_key',
+               'channels')
 
 
 class SchemaError(ValueError):
@@ -276,7 +287,8 @@ def validate_layer(layer: Layer) -> None:
         seen[row.id] = row.kind
         if row.kind not in KINDS:
             raise SchemaError('unsupported kind: {}'.format(row.kind))
-        if row.kind in ('joint', 'transform', 'controller', 'locator', 'mesh') and row.ref is None:
+        if row.kind in ('joint', 'transform', 'controller', 'locator', 'mesh',
+                         'channels') and row.ref is None:
             raise SchemaError('{} row needs a ref: {}'.format(row.kind, row.id))
         if row.kind == 'connection':
             for end in ('source', 'destination'):

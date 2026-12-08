@@ -152,7 +152,18 @@ class MayaScene:
             return list(value[0])
         return value
 
+    # The only type names Maya 2027 accepts from setAttr -type. Everything
+    # getAttr -type reports for a scalar ('double', 'doubleLinear',
+    # 'doubleAngle', 'long', 'bool', 'enum') is refused as "not the name of a
+    # recognized type", so a journal that stored one of those must not pass it
+    # back on a revert. A scalar written without the flag works for every
+    # scalar type.
+    _SET_ATTR_TYPES = frozenset(('double3', 'float3', 'string', 'doubleArray',
+                                 'stringArray', 'pointArray', 'matrix'))
+
     def set_attr(self, plug: str, value: Any, type: Optional[str] = None) -> None:
+        if type not in self._SET_ATTR_TYPES:
+            type = None
         if isinstance(value, (list, tuple)):
             self.cmds.setAttr(plug, *value, type=type or 'double3')
         elif type:

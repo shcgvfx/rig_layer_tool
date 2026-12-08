@@ -8,7 +8,8 @@ from typing import Any, Dict, Iterable, List, Optional, Sequence, Tuple
 from . import kinds
 from .journal import Journal
 from .kinds import Context
-from .schema import (APPLY_ORDER, BLOCKED, DEPENDENCY_MISSING, Layer, OK, Row)
+from .schema import (APPLY_ORDER, BLOCKED, DEPENDENCY_MISSING, Layer, OK, Row,
+                     STATE_ONLY_KINDS)
 
 TRANSACTION = 'Apply rig layers'
 
@@ -63,6 +64,11 @@ def layer_dependencies(layers: Sequence[Layer]) -> Dict[str, set]:
     index: Dict[Tuple[str, str], set] = {}
     for layer in layers:
         for row in layer.rows:
+            if row.kind in STATE_ONLY_KINDS:
+                # This row creates nothing, so it must never become the layer
+                # a node waits for. Indexing it would order the channel state
+                # before the pose rows, and its locks would block them.
+                continue
             if row.ref is not None:
                 index.setdefault((row.ref.root, row.ref.rel or row.ref.name),
                                  set()).add(layer.id)
@@ -108,6 +114,8 @@ def order_layers(layers: Sequence[Layer]) -> List[Layer]:
 def _created_keys(row: Row) -> List[Tuple[str, str]]:
     """The ref keys a row creates: the ones layer_dependencies indexes."""
     keys: List[Tuple[str, str]] = []
+    if row.kind in STATE_ONLY_KINDS:
+        return keys
     if row.ref is not None:
         keys.append((row.ref.root, row.ref.rel or row.ref.name))
     path = row.structure.get('path') if isinstance(row.structure, dict) else None
@@ -203,6 +211,9 @@ def _order_by_refs(pairs: List[Tuple[Layer, Row]]) -> List[Tuple[Layer, Row]]:
     present = {row.id for _layer, row in pairs}
     by_key: Dict[Tuple[str, str], List[str]] = {}
     for _layer, row in pairs:
+        if row.kind in STATE_ONLY_KINDS:
+            # Nothing to wait for: the row only reads a node it never creates.
+            continue
         if row.ref is not None:
             by_key.setdefault((row.ref.root, row.ref.rel or row.ref.name), []).append(row.id)
         path = row.structure.get('path') if isinstance(row.structure, dict) else None
@@ -230,7 +241,14 @@ def _order_by_refs(pairs: List[Tuple[Layer, Row]]) -> List[Tuple[Layer, Row]]:
         ordered.extend(ready)
         done |= taken
         remaining = [pair for pair in remaining if pair[1].id not in taken]
-    return ordered
+    # A state row creates nothing and only reads a node another row owns, so it
+    # has no edge of its own and would otherwise slip ahead of a row still
+    # waiting for its parent. It also locks plugs, so it has to land after every
+    # row that still writes to one: a lock would block those rows instead of
+    # letting them finish.
+    state = [pair for pair in ordered if pair[1].kind in STATE_ONLY_KINDS]
+    rest = [pair for pair in ordered if pair[1].kind not in STATE_ONLY_KINDS]
+    return rest + state
 
 
 def order_rows(layer: Layer, row_ids: Optional[Iterable[str]] = None) -> List[Row]:
