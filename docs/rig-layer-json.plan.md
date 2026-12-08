@@ -196,19 +196,20 @@ rig_layer_tool/
 레이아웃:
 
 - 상단: `Journal & backup folder` 입력창 + `Browse...`
-- 루트 표: 열 `Root key` / `Scene path`. 버튼 `Add root from selection`, `Remove root`, `Load profile...`
-- 탭 영역: 좌측 레이어 트리(열 `Use` / `Layer` / `Scope` / `Rows` / `Requires` / `Status`), 우측 행 테이블(열 `Use` / `Pose` / `Kind` / `Name` / `Type` / `Detail` / `Status` / `Reason`). 탭마다 `Apply this tab only`
-- 옵션 체크박스: `Save a scene copy before Apply`, `Register selection with its children`, `Create missing boundary parents`, `Create missing parent groups`, `Skip rows that fail instead of rolling back`
-- 버튼 줄 두 개와 하단 로그
+- 루트 표: 열 `Root key` / `Scene path`. 버튼 `Add root from selection`, `Remove root`, `Load profile...`. 최대 높이 132 이고 더 많으면 스크롤한다.
+- 탭 영역: 좌측 레이어 트리(열 `Use` / `Layer` / `Scope` / `Rows` / `Requires` / `Status`), 우측 행 테이블(열 `Use` / `Pose` / `Kind` / `Name` / `Type` / `Detail` / `Status` / `Reason`). 탭마다 `Apply this tab only`. 트리는 `Layer` 열만 Stretch 이고 나머지는 ResizeToContents 다.
+- 옵션 체크박스 5개를 2열 그리드로 놓는다: `Save a scene copy before Apply`, `Register selection with its children`, `Create missing boundary parents`, `Create missing parent groups`, `Skip rows that fail instead of rolling back`. 한 줄에 늘어놓으면 창 최소 폭이 2499px 가 된다.
+- 버튼 줄 세 개와 하단 로그. 로그 최대 높이는 150 이고 고정폭 글꼴을 쓴다(계획 텍스트가 열 정렬을 쓰기 때문이다).
 
 버튼:
 
-- Capture: `Register selection`, `Unregister selection`
-- Export: `Export checked`, `Export all`, `Export layer`
-- Import: `Import layers...`
-- Apply: `Preview`, `Apply`, `Apply next step`, `Show plan`, `Revert...`
-- Constraints: `Release constraints`, `Restore constraints`
-- 오른쪽 끝: `Remove layer`, `Refresh`, `Close`
+- Capture 줄: `Register selection`, `Unregister selection`
+- Export 줄: `Export checked`, `Export all`, `Export layer`
+- Apply 줄: `Import layers...`, `Preview`, `Apply`, `Apply next step`, `Show plan`, `Revert...`
+- Constraints 줄: `Release constraints`, `Restore constraints`
+- Constraints 줄 오른쪽 끝: `Remove layer`, `Refresh`, `Close`
+
+창 기본 크기는 1280×760 이고 최소 폭은 1204 다. 버튼 수(24)와 체크박스 수(5)는 레이아웃 정리에서 바뀌지 않는다.
 
 조작 의미:
 

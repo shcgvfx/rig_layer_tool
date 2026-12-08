@@ -78,6 +78,8 @@ class Dialog(QtWidgets.QDialog):
 
     def _build_ui(self) -> None:
         layout = QtWidgets.QVBoxLayout(self)
+        layout.setContentsMargins(10, 10, 10, 10)
+        layout.setSpacing(8)
         top = QtWidgets.QHBoxLayout()
         self.workspace = QtWidgets.QLineEdit()
         self.workspace.setPlaceholderText('Journal & backup folder (Browse... to change)')
@@ -93,6 +95,9 @@ class Dialog(QtWidgets.QDialog):
         self.roots_table.setHorizontalHeaderLabels(('Root key', 'Scene path'))
         self.roots_table.horizontalHeader().setSectionResizeMode(
             QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        # The roots table is a short list, so it is capped and scrolls instead of
+        # pushing the tab area down when a profile adds many keys.
+        self.roots_table.setMaximumHeight(132)
         roots_row.addWidget(self.roots_table, 1)
         roots_buttons = QtWidgets.QVBoxLayout()
         for title, slot in (('Add root from selection', self.add_root),
@@ -112,7 +117,10 @@ class Dialog(QtWidgets.QDialog):
             self.tabs.addTab(self._build_tab(tab), title)
         layout.addWidget(self.tabs, 1)
 
-        options = QtWidgets.QHBoxLayout()
+        # Five long labels in one row forced the whole dialog to 2499 px wide.
+        # Two columns keep the same five boxes and bring the window back under
+        # the width it is sized for. Nothing is added or removed.
+        options = QtWidgets.QGridLayout()
         self.backup = QtWidgets.QCheckBox('Save a scene copy before Apply (needs Maya write access)')
         self.backup.setChecked(False)
         self.include_children = QtWidgets.QCheckBox('Register selection with its children')
@@ -132,12 +140,12 @@ class Dialog(QtWidgets.QDialog):
         # back.
         self.skip_errors = QtWidgets.QCheckBox('Skip rows that fail instead of rolling back')
         self.skip_errors.setChecked(True)
-        options.addWidget(self.backup)
-        options.addWidget(self.include_children)
-        options.addWidget(self.create_boundary)
-        options.addWidget(self.create_parents)
-        options.addWidget(self.skip_errors)
-        options.addStretch(1)
+        options.addWidget(self.backup, 0, 0)
+        options.addWidget(self.include_children, 0, 1)
+        options.addWidget(self.create_boundary, 1, 0)
+        options.addWidget(self.create_parents, 1, 1)
+        options.addWidget(self.skip_errors, 2, 0)
+        options.setColumnStretch(2, 1)
         layout.addLayout(options)
         # Grouped by stage: capture reads the scene, export writes JSON, import
         # reads JSON, apply is the only group that changes the scene.
@@ -159,19 +167,29 @@ class Dialog(QtWidgets.QDialog):
                          ('Apply next step', self.apply_step),
                          ('Show plan', lambda: self.show_plan()),
                          ('Revert...', self.revert)))
-        self._add_stage(apply_row, 'Constraints',
+        apply_row.addStretch(1)
+        layout.addLayout(apply_row)
+
+        # The constraint stage and the window buttons sit on their own line, so
+        # the Apply line stays under the width the dialog is sized for.
+        last_row = QtWidgets.QHBoxLayout()
+        self._add_stage(last_row, 'Constraints',
                         (('Release constraints', self.release_constraints),
                          ('Restore constraints', self.restore_constraints)))
-        apply_row.addStretch(1)
+        last_row.addStretch(1)
         for title, slot in (('Remove layer', self.remove_layer),
                             ('Refresh', self.refresh), ('Close', self.close)):
             button = QtWidgets.QPushButton(title)
             button.clicked.connect(slot)
-            apply_row.addWidget(button)
-        layout.addLayout(apply_row)
+            last_row.addWidget(button)
+        layout.addLayout(last_row)
+
         self.log = QtWidgets.QPlainTextEdit()
         self.log.setReadOnly(True)
-        self.log.setMaximumHeight(170)
+        self.log.setMaximumHeight(150)
+        # The plan text is laid out in aligned columns, which only line up in a
+        # fixed width font.
+        self.log.setStyleSheet('font-family: Consolas, "Courier New", monospace;')
         layout.addWidget(self.log)
 
     def _build_tab(self, tab: int) -> QtWidgets.QWidget:
@@ -181,6 +199,12 @@ class Dialog(QtWidgets.QDialog):
         tree.setColumnCount(len(LAYER_COLUMNS))
         tree.setHeaderLabels(LAYER_COLUMNS)
         tree.setRootIsDecorated(False)
+        # The layer id is the long column, so it takes the slack and the short
+        # columns keep their own width instead of the tree growing wide.
+        tree.header().setSectionResizeMode(
+            QtWidgets.QHeaderView.ResizeMode.ResizeToContents)
+        tree.header().setSectionResizeMode(
+            1, QtWidgets.QHeaderView.ResizeMode.Stretch)
         tree.itemSelectionChanged.connect(lambda: self.fill_rows(tab))
         self.trees[tab] = tree
         table = QtWidgets.QTableWidget(0, len(ROW_COLUMNS))
@@ -193,7 +217,8 @@ class Dialog(QtWidgets.QDialog):
         self.tables[tab] = table
         splitter.addWidget(tree)
         splitter.addWidget(table)
-        splitter.setStretchFactor(1, 1)
+        splitter.setStretchFactor(0, 2)
+        splitter.setStretchFactor(1, 3)
         page_layout = QtWidgets.QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.addWidget(splitter)
