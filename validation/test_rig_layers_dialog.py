@@ -780,6 +780,14 @@ class ConstraintReleaseTests(_DialogCase):
             self.assertIn('nothing to release', self.log())
             self.assertEqual(self.probe.kinds(), ['info'])
 
+    def test_a_locked_weight_is_reported_and_nothing_is_written(self):
+        self.scene.set_locked(self.WEIGHT, True)
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertIn('is locked', self.log())
+        self.assertEqual(self.probe.kinds(), ['info'])
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
+        self.assertEqual(self.scene.src_of(self.DESTINATION), self.OUTPUT)
+
     def test_a_row_that_is_not_a_constraint_is_reported(self):
         self.dialog.layers[0].rows[0].ref = Ref(
             root='system', name='handle_grp', type='transform', rel='handle_grp')
