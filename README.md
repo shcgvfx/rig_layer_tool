@@ -162,15 +162,22 @@ Only rows whose `Pose` box is ticked get their TRS and jointOrient values applie
 
 ## Releasing and restoring constraints
 
-`Release constraints` stops the checked constraint rows from driving without deleting or disconnecting anything: it switches each constraint node's `nodeState` off. Move the joints and controllers, then press `Restore constraints` to bring the same nodes back.
+Two buttons stop the checked constraint rows from driving, and neither deletes anything:
+
+- `Release (zero)` writes every target weight of each constraint to 0. The constraint node and its outputs stay connected.
+- `Release (disconnect)` takes the constraint outputs off the nodes they drive. The weights stay as they are.
+
+Move the joints and controllers, then press `Restore constraints` to bring the same nodes back. One button covers both modes, because the release journal records which one it was.
 
 - Only rows of a ticked layer whose kind is `constraint` and whose `Use` box is ticked are touched, so one constraint can be released on its own.
 - A row whose ref does not resolve to a constraint node in this scene is reported and left alone, never guessed at.
-- A node whose `nodeState` is missing, locked or already not `Normal` is reported and left alone.
+- A weight another node drives cannot be written, so `Release (zero)` cuts that driving connection first and `Restore constraints` reconnects it after putting the value back.
+- A constraint with no target and no output has nothing to release; it is reported and skipped.
+- A constraint that is already released is reported as such and left alone, so a second press says "already released" instead of writing a second journal.
+- A pole vector constraint belongs to its IK handle row, not to a `constraint` row, so it is not released here.
 - The release is journalled like an apply, so `Restore constraints` works after a crash or a file reload.
 - `Restore constraints` reverts the newest release that has not been reverted yet; press it again to walk back to the one before it. The record `Apply next step` keeps is left alone.
-- Maya reads the released state back as `Blocking` (2), not as the written `HasNoEffect` (1), so the journal stores the value read after the write.
-- A crash between writing one node and recording it leaves that node released with no journal entry. `Restore constraints` cannot see it; put its `nodeState` back by hand.
+- Every op is recorded before the scene changes. A write that then fails leaves an op the scene does not show, so `Restore constraints` reports the mismatch and offers to force it.
 
 ## Recovery
 
@@ -191,7 +198,7 @@ rig_layer_tool.bat test
 python rig_layer_tool/validation/analyze_layer_order.py <layer folder>
 ```
 
-181 offline tests (147 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
+183 offline tests (149 in `test_rig_layers_offline.py`, 34 in `test_rig_layers_dependencies.py`) check capture, apply, journal and revert against a fake scene.
 `analyze_layer_order.py` reads an exported layer folder read-only and reports the roots to restore on import, the row order and the references between layers.
 `probe_ik_in_ma.py` parses an ASCII `.ma` read-only and prints, per IK handle, the start joint, the end effector and that effector's parent.
 `probe_ma_lines.py` shows the original lines in a `.ma` that contain a given name.
@@ -203,7 +210,7 @@ Results are written to `validation/results/rig_layers_offline.json`.
 mayapy.exe rig_layer_tool/validation/test_rig_layers_dialog.py
 ```
 
-60 tests cover the button set, the tree and row columns, the export folder chooser (including a cancelled chooser and the untouched `Journal & backup folder` field), the plan text, the Apply guard conditions, the import root handling, and releasing and restoring constraints against a fake scene. Results are written to `validation/results/rig_layers_dialog.json`.
+66 tests cover the button set, the tree and row columns, the export folder chooser (including a cancelled chooser and the untouched `Journal & backup folder` field), the plan text, the Apply guard conditions, the import root handling, and both release modes with their restore against a fake scene. Results are written to `validation/results/rig_layers_dialog.json`.
 
 ### An IK handle whose end joint is the start joint
 
@@ -213,9 +220,9 @@ If the end joint is not under the start joint, the row is reported `blocked` ins
 
 The launchers were verified up to the offline path.
 
-- `run.py`: `help` 0, `selftest` 0 (181 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
+- `run.py`: `help` 0, `selftest` 0 (183 pass), `show` / `install` / `uninstall` / no argument 2 (needs Maya), unknown command 2. Folder lookup was checked in the order `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path`.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, unknown argument 2. Given a failing python it returns that exit code unchanged (7 was checked). The launch branch was checked with a stub `MAYA_EXE` up to `start` passing `-script "<tool>\launch.mel"` exactly.
 
 **`install_shelf.install()`, `run.py show` / `install` / `uninstall`, `reload_tool()` and the `.bat` → `launch.mel` start path were only exercised offline or against a stub `MAYA_EXE`.** The capture, apply and revert path was run in real Maya. `validation/maya_roundtrip/tab_apply.py` deletes the three groups of a rig and applies the layers tab by tab, now including the `channels` and `constraints` layers: 15 layer files, 1118 rows (337 / 76 / 261 / 444 per tab), 0 skipped, no missing or extra node, no type mismatch, worst matrix difference 2.2e-09, 1791 driven plugs with 0 broken, skin weights unchanged, 2 of 2 driven keys and 85 of 85 constraints restored, and the 25 hidden nodes still hidden. Every constraints layer was applied after the tab 3 layer that holds its IK handles. A live run restored the 79 mesh shapes with no missing or extra shape and no point or UV difference; the worst normal difference was 1.1e-06, and the normal lock state differs on 77 shapes.
 
-**The `channels` layer is no longer offline only.** The round trip above captured, applied and compared a live rig with `channels` layers in it (427 channel rows). `validation/maya_roundtrip/release_restore.py` runs `Release constraints` and `Restore constraints` against the same rig through the shipped dialog methods, with only the Qt parts replaced: 81 constraint rows in 3 layers resolved with no row left out, every node kept, the destination of a probed constraint stopped following its target while released and followed it again after the restore, every `nodeState` came back to the value it had, the worst matrix difference after the restore was 0.0, and the release journal was marked reverted. The row tables and `refresh()` were stubbed in that run and every row was ticked, so the `Use` filter and the Qt button wiring are covered by the dialog suite instead.
+**The `channels` layer is no longer offline only.** The round trip above captured, applied and compared a live rig with `channels` layers in it (427 channel rows). `validation/maya_roundtrip/release_restore.py` runs both release modes and `Restore constraints` against the same rig through the shipped dialog methods, with only the Qt parts replaced: 81 constraint rows in 3 layers resolved with no row left out, and 5 of them reported as having nothing to release. `Release (zero)` wrote every weight to 0 and cut all 28 driven weights across 16 constraints while leaving the outputs connected; `Release (disconnect)` took 378 outputs off and left every weight alone. In both modes the destination of a probed constraint stopped following its target while released and followed it again after the restore, every weight and every connection came back exactly, the worst matrix difference after the restore was 0.0, every node was kept, and the release journal was marked reverted. The row tables and `refresh()` were stubbed in that run and every row was ticked, so the `Use` filter and the Qt button wiring are covered by the dialog suite instead. The 4 pole vector constraints of that rig belong to IK handle rows, so this run does not cover them.

@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import json
 import os
-from typing import Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 from PySide6 import QtCore, QtWidgets
 
@@ -28,10 +28,12 @@ DEFAULT_KINDS = {1: ('joint', 'transform'), 2: ('controller',),
                  3: ('ik_handle', 'locator', 'connection', 'utility'),
                  4: ('driven_key', 'mesh', 'skin')}
 
-# Releasing a constraint switches its nodeState off instead of touching the
-# node. 0 is Normal and 1 is HasNoEffect, which Maya reads back as 2.
-NORMAL_STATE = 0
-RELEASED_STATE = 1
+# A constraint is released in one of two ways, and both keep every node:
+# zero writes every target weight to 0, disconnect takes the constraint outputs
+# off the nodes they drive.
+RELEASE_ZERO = 'zero'
+RELEASE_DISCONNECT = 'disconnect'
+RELEASE_MODES = (RELEASE_ZERO, RELEASE_DISCONNECT)
 # Journal header kind that marks a release, so Restore finds it among the Apply
 # journals that share the same folder.
 RELEASE_KIND = 'release_constraints'
@@ -174,7 +176,10 @@ class Dialog(QtWidgets.QDialog):
         # the Apply line stays under the width the dialog is sized for.
         last_row = QtWidgets.QHBoxLayout()
         self._add_stage(last_row, 'Constraints',
-                        (('Release constraints', self.release_constraints),
+                        (('Release (zero)',
+                          lambda: self.release_constraints(RELEASE_ZERO)),
+                         ('Release (disconnect)',
+                          lambda: self.release_constraints(RELEASE_DISCONNECT)),
                          ('Restore constraints', self.restore_constraints)))
         last_row.addStretch(1)
         for title, slot in (('Remove layer', self.remove_layer),
@@ -1066,68 +1071,121 @@ class Dialog(QtWidgets.QDialog):
                 paths.append(path)
         return paths, notes
 
-    def release_constraints(self) -> None:
+    def _release_ops(self, scene, path: str, kind: str,
+                     mode: str) -> Tuple[List[Dict[str, Any]], str]:
+        """The journalled ops that release one constraint, and why it is skipped.
+
+        Nothing is written here: the ops come back so the caller can record them
+        before the scene changes. An empty list with a reason means the
+        constraint is already released or has nothing to release.
+        """
+        if mode == RELEASE_DISCONNECT:
+            links = scene.constraint_output_links(path)
+            if links:
+                return [{'op': journal.OP_DISCONNECT, 'source': source,
+                         'destination': destination} for source, destination in links], ''
+            if scene.constraint_weight_plugs(path, kind):
+                return [], 'already released (no output is connected)'
+            return [], 'nothing to release (no target and no output)'
+
+        plugs = scene.constraint_weight_plugs(path, kind)
+        if not plugs:
+            return [], 'nothing to release (no target and no output)'
+        ops: List[Dict[str, Any]] = []
+        zeroed: List[Tuple[str, Any]] = []
+        for plug in plugs:
+            if scene.is_locked(plug):
+                return [], 'weight {} is locked'.format(plug)
+            # A weight another node drives cannot be written, so the driving
+            # connection goes first and Restore puts it back after the value.
+            source = scene.src_of(plug)
+            if source:
+                ops.append({'op': journal.OP_DISCONNECT,
+                            'source': scene.long_plug(source),
+                            'destination': scene.long_plug(plug)})
+            value = scene.get_attr(plug)
+            if not source and float(value) == 0.0:
+                continue
+            zeroed.append((plug, value))
+        if not ops and not zeroed:
+            return [], 'already released (every target weight is 0)'
+        for plug, value in zeroed:
+            ops.append({'op': journal.OP_ATTR, 'plug': plug,
+                        'before': value, 'after': 0.0})
+        return ops, ''
+
+    def release_constraints(self, mode: str = RELEASE_ZERO) -> None:
         """Stop the checked constraints from driving, keeping every node.
 
-        nodeState is switched off instead of deleting or disconnecting anything,
-        so joints and controllers can be moved and Restore constraints brings
-        the same nodes back. The release is journalled, so it survives a crash
-        and a file reload the way Apply does.
+        zero writes every target weight to 0; disconnect takes the constraint
+        outputs off the nodes they drive. Neither deletes anything, so joints and
+        controllers can be moved and Restore constraints brings the same nodes
+        back. The release is journalled, so it survives a crash and a file
+        reload the way Apply does.
         """
+        if mode not in RELEASE_MODES:
+            raise ValueError('unknown release mode: ' + str(mode))
         paths, notes = self.constraint_targets()
         scene = self.scene()
-        targets: List[Tuple[str, int]] = []
+        plan: List[Dict[str, Any]] = []
+        released: List[str] = []
+        skipped: List[str] = []
         for path in paths:
-            plug = path + '.nodeState'
             try:
-                if not scene.has_attr(plug):
-                    notes.append('{}: no nodeState attribute'.format(path))
-                    continue
-                if scene.is_locked(plug):
-                    notes.append('{}: nodeState is locked'.format(path))
-                    continue
-                before = scene.get_node_state(path)
+                ops, reason = self._release_ops(scene, path, scene.node_type(path), mode)
             except Exception as error:
                 notes.append('{}: {}'.format(path, error))
                 continue
-            if before != NORMAL_STATE:
-                notes.append('{}: nodeState is already {}; left alone'.format(path, before))
-                continue
-            targets.append((path, before))
-        if not targets:
-            for note in notes:
+            if ops:
+                plan.extend(ops)
+                released.append(path)
+            else:
+                skipped.append('{}: {}'.format(path, reason))
+        if not plan:
+            for note in notes + skipped:
                 self.say('release: ' + note)
-            QtWidgets.QMessageBox.information(
-                self, 'Release constraints',
-                'No checked constraint row points at a constraint that can be released.')
+            if not paths:
+                message = ('No checked constraint row points at a constraint that can '
+                           'be released.')
+            else:
+                message = ('The {} checked constraint(s) are already released or have '
+                           'nothing to release. Press Restore constraints to bring a '
+                           'release back.').format(len(paths))
+            QtWidgets.QMessageBox.information(self, 'Release constraints', message)
             return
         record = journal.Journal.start(self._journal_folder(), RELEASE_KIND,
-                                       {'kind': RELEASE_KIND})
-        released: List[str] = []
+                                       {'kind': RELEASE_KIND, 'mode': mode})
         failed: List[str] = []
+        applied = 0
         scene.begin_undo(RELEASE_KIND)
         try:
-            for path, before in targets:
+            for op in plan:
+                # Recorded before the scene changes, the way every other
+                # mutation in this tool is journalled. A write that then fails
+                # leaves an op the scene does not show, which Restore reports
+                # and offers to force.
+                record.record(op)
                 try:
-                    scene.set_node_state(path, RELEASED_STATE)
-                    # The value Maya reports back, not the one written: nodeState
-                    # 1 reads back as 2 and Revert compares against this. It is
-                    # recorded after the write for that reason, so a crash between
-                    # the two leaves one node released that Restore cannot see.
-                    record.record({'op': journal.OP_NODE_STATE, 'path': path,
-                                   'before': before,
-                                   'after': scene.get_node_state(path)})
-                    released.append(path)
+                    if op['op'] == journal.OP_DISCONNECT:
+                        scene.disconnect(op['source'], op['destination'])
+                    else:
+                        scene.set_attr(op['plug'], op['after'])
+                    applied += 1
                 except Exception as error:
-                    failed.append('{}: {}'.format(path, error))
+                    failed.append('{}: {}'.format(
+                        op.get('plug') or op.get('destination'), error))
         finally:
             scene.end_undo()
             record.close()
-        self.say('released {} constraint(s) to nodeState {}; {} left alone, {} failed; '
-                 'journal {}'.format(len(released), RELEASED_STATE, len(notes),
-                                     len(failed), os.path.basename(record.path)))
-        for note in notes + failed:
+        self.say('released {} constraint(s) by {} ({} op(s)); {} left alone, '
+                 '{} failed; journal {}'.format(
+                     len(released), mode, applied, len(skipped) + len(notes),
+                     len(failed), os.path.basename(record.path)))
+        for note in notes + skipped + failed:
             self.say('   ' + note)
+        if failed:
+            self.say('   a failed op stays in the journal, so Restore constraints '
+                     'asks before forcing it')
         self.refresh()
 
     @staticmethod
@@ -1147,12 +1205,23 @@ class Dialog(QtWidgets.QDialog):
                 found.append(path)
         return found
 
+    @staticmethod
+    def _release_mode(path: str) -> str:
+        """The mode a release journal was written with, or '' when it has none."""
+        try:
+            with open(path, 'r', encoding='utf-8') as handle:
+                header = json.loads(handle.readline() or '{}')
+        except (OSError, ValueError):
+            return ''
+        return (header.get('data') or {}).get('mode') or ''
+
     def restore_constraints(self) -> None:
         """Put back the newest release, one journal at a time.
 
         Only the newest unreverted release journal is restored, so a second
-        press walks back to the one before it. The record Apply next step keeps
-        is left alone: releasing a constraint is not a layer run.
+        press walks back to the one before it. One button covers both modes,
+        because the journal header says which one it was. The record Apply next
+        step keeps is left alone: releasing a constraint is not a layer run.
         """
         folder = self._journal_folder()
         paths = self._release_journals(folder)
@@ -1161,6 +1230,7 @@ class Dialog(QtWidgets.QDialog):
                 self, 'Restore constraints', 'No release to restore in ' + folder)
             return
         path = paths[-1]
+        mode = self._release_mode(path)
         try:
             report = journal.revert(self.scene(), path)
         except journal.JournalError as error:
@@ -1169,8 +1239,9 @@ class Dialog(QtWidgets.QDialog):
             if answer != QtWidgets.QMessageBox.StandardButton.Yes:
                 return
             report = journal.revert(self.scene(), path, force=True)
-        self.say('restored {} constraint(s) from {}; failed {}'.format(
-            len(report['reverted']), os.path.basename(path), len(report['failed'])))
+        self.say('restored {} op(s) from the {} release in {}; failed {}'.format(
+            len(report['reverted']), mode or 'older', os.path.basename(path),
+            len(report['failed'])))
         for item in report['failed'][:10]:
             self.say('   restore failed: {}'.format(item['error']))
         if report['failed']:

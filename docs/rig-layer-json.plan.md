@@ -206,17 +206,18 @@ rig_layer_tool/
 - Capture 줄: `Register selection`, `Unregister selection`
 - Export 줄: `Export checked`, `Export all`, `Export layer`
 - Apply 줄: `Import layers...`, `Preview`, `Apply`, `Apply next step`, `Show plan`, `Revert...`
-- Constraints 줄: `Release constraints`, `Restore constraints`
+- Constraints 줄: `Release (zero)`, `Release (disconnect)`, `Restore constraints`
 - Constraints 줄 오른쪽 끝: `Remove layer`, `Refresh`, `Close`
 
-창 기본 크기는 1280×760 이고 최소 폭은 1204 다. 버튼 수(24)와 체크박스 수(5)는 레이아웃 정리에서 바뀌지 않는다.
+창 기본 크기는 1280×760 이고 최소 폭은 1210 이다. 체크박스 수(5)는 레이아웃 정리에서 바뀌지 않았고, 버튼은 해제 방식 분리로 24개에서 25개가 됐다.
 
 조작 의미:
 
 - 체크 해제 또는 `Delete` 키 = **대기 목록에서만 제거**. 씬은 변하지 않는다.
 - `Preview`, `Show plan` 은 씬을 변경하지 않는다. 계획 버튼은 전체 계획 하나뿐이고, 탭별 계획은 `show_plan(tab)` 메서드로만 남는다.
-- `Release constraints` = 체크한 레이어의 체크한 `constraint` 행만 `nodeState` 를 꺼서 구동을 멈춘다. 노드는 지우지도 연결을 끊지도 않는다. 조인트와 컨트롤러를 움직인 뒤 `Restore constraints` 로 되돌린다.
-- `Restore constraints` = 되돌리지 않은 해제 저널 중 가장 최근 하나만 되돌린다. 한 번 더 누르면 그 앞의 해제로 넘어간다. `Apply next step` 의 단계 기록은 건드리지 않는다.
+- `Release (zero)` = 체크한 레이어의 체크한 `constraint` 행의 타깃 가중치를 전부 0 으로 쓴다. 제약 노드와 출력 연결은 그대로 둔다.
+- `Release (disconnect)` = 같은 행의 제약 출력을 구동 대상에서 떼어 낸다. 가중치는 그대로 둔다.
+- `Restore constraints` = 되돌리지 않은 해제 저널 중 가장 최근 하나만 되돌린다. 저널 헤더에 방식이 기록되므로 버튼 하나로 두 방식을 모두 되돌린다. 한 번 더 누르면 그 앞의 해제로 넘어간다. `Apply next step` 의 단계 기록은 건드리지 않는다.
 - `Apply` = 체크된 유효 행만, 의존성 순서로, undo 청크 하나로 적용.
 - `Apply next step` = 레이어 파일 하나씩, 의존성 순서로. 단계마다 저널이 따로 남는다.
 - 탭 Apply = 그 탭에 있는 체크된 레이어와 행만 한 번에.
@@ -262,11 +263,13 @@ import rig_layers; rig_layers.launch()
 
 **저널**: 변경은 씬에 반영되기 전에 JSONL 로 먼저 기록된다. `Revert...` 는 저널을 역순으로 되돌린다. 이미 되돌린 저널은 다시 되돌릴 수 없고, 씬이 저널과 다르면 강제 확인을 받는다.
 
-**제약 해제와 복구**: `node_state` op 가 저널에 추가된다. `before` 는 해제 전 값, `after` 는 **쓴 값이 아니라 다시 읽은 값**이다. Maya 는 `nodeState` 1(HasNoEffect)을 2(Blocking)로 정규화해서 돌려주기 때문에, 쓴 값을 그대로 기록하면 `verify` 가 해제한 노드마다 "changed since apply" 로 보고한다. `verify` 는 `nodeState` 가 사라졌거나 값이 달라졌으면 문제로 보고하고, `_invert` 는 노드가 남아 있을 때만 `before` 값을 되써 넣는다. 노드 자체는 해제·복구 어느 쪽에서도 건드리지 않는다.
+**제약 해제와 복구**: 해제는 저널 op 두 종류만 쓴다. 가중치는 `attr`(before = 해제 전 값, after = 0.0), 구동 연결과 출력 연결은 `disconnect` 다. `nodeState` 는 쓰지 않는다. 씬 어댑터는 `constraint_weight_plugs(node, kind)` 로 가중치 플러그를, `constraint_output_links(node)` 로 `(출력 플러그, 목적지 플러그)` 쌍을 준다. 출력은 `constraintTranslateX` 같은 리프 단위이고, 양쪽 끝은 긴 이름으로 돌려준다(연결 조회는 짧은 이름을 준다).
 
-해제 대상은 체크한 레이어의 `kind == 'constraint'` 이면서 `Use` 가 켜진 행뿐이다. 각 행의 `ref` 를 `Resolver` 로 해석하고, 해석된 노드가 실제로 제약 타입일 때만 대상으로 삼는다. `nodeState` 가 없거나 잠겨 있거나 이미 0 이 아닌 노드는 사유와 함께 남겨 둔다. 해제는 `release_constraints` kind 를 저널 헤더에 기록하므로 `Restore constraints` 는 Apply 저널과 섞이지 않고 해제 저널만 찾는다.
+`Release (zero)` 는 가중치가 다른 노드에 구동되면 그 연결을 먼저 끊는다. 구동되는 플러그는 쓸 수 없기 때문이다. 그래서 한 제약의 op 순서는 `[disconnect(W), attr(W)]` 가 되고, 역순으로 되돌리면 값이 먼저 복원된 뒤 다시 연결된다. `Release (disconnect)` 는 출력 연결만 끊고 가중치는 건드리지 않는다.
 
-저널 op 는 `node_state` 하나뿐이고 `after` 를 다시 읽어야 하므로, 이 op 만은 씬을 바꾼 **뒤에** 기록한다. 쓰기와 기록 사이에서 크래시가 나면 노드 하나가 Restore 가 볼 수 없는 채로 해제된 상태로 남는다.
+해제 대상은 체크한 레이어의 `kind == 'constraint'` 이면서 `Use` 가 켜진 행뿐이다. 각 행의 `ref` 를 `Resolver` 로 해석하고, 해석된 노드가 실제로 제약 타입일 때만 대상으로 삼는다. 타깃도 출력도 없는 제약은 "nothing to release", 이미 해제된 제약은 "already released" 로 보고하고 건너뛴다. pole vector 제약은 IK 핸들 행에 속하므로 `constraint` 행이 아니다. 해제는 `release_constraints` kind 와 `mode` 를 저널 헤더에 기록하므로 `Restore constraints` 는 Apply 저널과 섞이지 않고 해제 저널만 찾는다.
+
+모든 op 는 씬을 바꾸기 **전에** 기록한다. 그 뒤 쓰기가 실패하면 씬에 없는 op 가 저널에 남으므로 `verify` 가 불일치를 보고하고, `Restore constraints` 는 강제 여부를 묻는다.
 
 **적용 후 검증**: 적용 단계는 씬을 다시 측정하지 않는다. `Refresh` 와 `Preview` 가 상태를 다시 계산해 보여준다.
 

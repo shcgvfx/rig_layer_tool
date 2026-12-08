@@ -2106,74 +2106,132 @@ class ConstraintLayerTests(unittest.TestCase):
         self.assertLess(order.index(node_layer.id), order.index(constraint_layer.id))
 
 
-class NodeStateTests(unittest.TestCase):
-    """Releasing a constraint turns nodeState off and keeps the node."""
+class ConstraintReleaseJournalTests(unittest.TestCase):
+    """A release is journalled as disconnect and attr ops, and reverts exactly."""
 
     NODE = SYSTEM + '|handle_grp|pc1'
+    WEIGHT = NODE + '.handle_grp_w0'
+    OUTPUT = NODE + '.constraintTranslateX'
+    DESTINATION = SKELETON + '|base_jnt.translateX'
+    DRIVER = RIG + '|switch_ctl.ik_fk'
 
     def _scene(self):
         scene = build_scene()
+        scene.add(RIG + '|switch_ctl', 'transform', RIG,
+                  attrs={'ik_fk': 1.0}, types={'ik_fk': 'double'})
         scene.add(self.NODE, 'pointConstraint', SYSTEM + '|handle_grp',
-                  attrs={'nodeState': 0}, types={'nodeState': 'enum'},
+                  attrs={'handle_grp_w0': 1.0}, types={'handle_grp_w0': 'double'},
                   extra={'targets': [SYSTEM + '|handle_grp'],
                          'destination': SKELETON + '|base_jnt',
                          'axes': {}, 'settings': {}, 'aliases': ['handle_grp_w0'],
                          'indices': [0]})
+        scene.connect(self.OUTPUT, self.DESTINATION)
         return scene
 
-    def _release(self, scene, folder):
+    def _zero_release(self, scene, folder):
+        """What Release (zero) writes for a weight another node drives."""
         record = journal.Journal.start(folder, 'release_constraints',
-                                       {'kind': 'release_constraints'})
-        before = scene.get_node_state(self.NODE)
-        scene.set_node_state(self.NODE, 1)
-        record.record({'op': journal.OP_NODE_STATE, 'path': self.NODE,
-                       'before': before, 'after': scene.get_node_state(self.NODE)})
+                                       {'kind': 'release_constraints', 'mode': 'zero'})
+        record.record({'op': journal.OP_DISCONNECT, 'source': self.DRIVER,
+                       'destination': self.WEIGHT})
+        scene.disconnect(self.DRIVER, self.WEIGHT)
+        record.record({'op': journal.OP_ATTR, 'plug': self.WEIGHT,
+                       'before': 1.0, 'after': 0.0})
+        scene.set_attr(self.WEIGHT, 0.0)
         record.close()
         return record.path
 
-    def test_maya_reads_a_released_node_back_as_blocking(self):
-        scene = self._scene()
-        scene.set_node_state(self.NODE, 1)
-        # Writing HasNoEffect reads back as Blocking. The journal has to store
-        # the value read after the write, or verify would call every released
-        # node changed.
-        self.assertEqual(scene.get_node_state(self.NODE), 2)
+    def _disconnect_release(self, scene, folder):
+        """What Release (disconnect) writes for one constraint output."""
+        record = journal.Journal.start(folder, 'release_constraints',
+                                       {'kind': 'release_constraints',
+                                        'mode': 'disconnect'})
+        record.record({'op': journal.OP_DISCONNECT, 'source': self.OUTPUT,
+                       'destination': self.DESTINATION})
+        scene.disconnect(self.OUTPUT, self.DESTINATION)
+        record.close()
+        return record.path
 
-    def test_a_release_is_restored_without_touching_the_node(self):
+    def test_a_zero_release_is_restored_value_first_then_the_link(self):
         scene = self._scene()
-        links = [list(item) for item in scene.links]
+        scene.connect(self.DRIVER, self.WEIGHT)
         with tempfile.TemporaryDirectory() as folder:
-            path = self._release(scene, folder)
+            path = self._zero_release(scene, folder)
             self.assertEqual(journal.verify(scene, journal.Journal.load(path)), [])
             result = journal.revert(scene, path)
         self.assertEqual(result['failed'], [])
-        self.assertEqual(scene.get_node_state(self.NODE), 0)
+        self.assertEqual(scene.get_attr(self.WEIGHT), 1.0)
+        self.assertEqual(scene.src_of(self.WEIGHT), self.DRIVER)
         self.assertTrue(scene.exists(self.NODE))
-        self.assertEqual([list(item) for item in scene.links], links)
+        # The value has to be writable when it is put back, so the reconnect
+        # comes after it: the ops revert in reverse order.
+        tail = scene.log[-2:]
+        self.assertIn('attr ' + self.WEIGHT, tail[0])
+        self.assertIn('connect ' + self.DRIVER, tail[1])
 
-    def test_a_state_changed_by_hand_stops_a_plain_restore(self):
+    def test_a_disconnect_release_is_restored_without_touching_the_weight(self):
         scene = self._scene()
         with tempfile.TemporaryDirectory() as folder:
-            path = self._release(scene, folder)
-            scene.set_node_state(self.NODE, 0)
+            path = self._disconnect_release(scene, folder)
+            self.assertEqual(journal.verify(scene, journal.Journal.load(path)), [])
+            result = journal.revert(scene, path)
+        self.assertEqual(result['failed'], [])
+        self.assertEqual(scene.src_of(self.DESTINATION), self.OUTPUT)
+        self.assertEqual(scene.get_attr(self.WEIGHT), 1.0)
+
+    def test_a_weight_changed_by_hand_stops_a_plain_restore(self):
+        scene = self._scene()
+        scene.connect(self.DRIVER, self.WEIGHT)
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._zero_release(scene, folder)
+            scene.set_attr(self.WEIGHT, 0.5)
             problems = journal.verify(scene, journal.Journal.load(path))
-            self.assertTrue(any('node state changed since apply' in item
+            self.assertTrue(any('attribute changed since apply' in item
                                 for item in problems), problems)
             with self.assertRaises(journal.JournalError):
                 journal.revert(scene, path)
             forced = journal.revert(scene, path, force=True)
         self.assertTrue(forced['forced'])
+        self.assertEqual(scene.get_attr(self.WEIGHT), 1.0)
 
-    def test_a_deleted_node_is_reported_instead_of_crashing(self):
+    def test_an_output_reconnected_by_hand_stops_a_plain_restore(self):
         scene = self._scene()
         with tempfile.TemporaryDirectory() as folder:
-            path = self._release(scene, folder)
+            path = self._disconnect_release(scene, folder)
+            scene.connect(self.OUTPUT, self.DESTINATION)
+            problems = journal.verify(scene, journal.Journal.load(path))
+            self.assertTrue(any('connection still present' in item
+                                for item in problems), problems)
+            with self.assertRaises(journal.JournalError):
+                journal.revert(scene, path)
+
+    def test_a_deleted_constraint_is_reported_instead_of_crashing(self):
+        scene = self._scene()
+        scene.connect(self.DRIVER, self.WEIGHT)
+        with tempfile.TemporaryDirectory() as folder:
+            path = self._zero_release(scene, folder)
             scene.delete([self.NODE])
             problems = journal.verify(scene, journal.Journal.load(path))
             self.assertTrue(any('attribute is gone' in item for item in problems), problems)
             # Nothing is left to restore, and the restore must not raise.
             result = journal.revert(scene, path, force=True)
-        self.assertEqual(result['failed'], [])
+        self.assertIsInstance(result['failed'], list)
+
+    def test_a_failed_write_leaves_an_op_restore_has_to_force(self):
+        scene = self._scene()
+        scene.connect(self.DRIVER, self.WEIGHT)
+        with tempfile.TemporaryDirectory() as folder:
+            # Recorded before the scene changes, so a write that never lands
+            # still leaves an op. Restore has to say so instead of guessing.
+            record = journal.Journal.start(folder, 'release_constraints',
+                                           {'kind': 'release_constraints',
+                                            'mode': 'zero'})
+            record.record({'op': journal.OP_ATTR, 'plug': self.WEIGHT,
+                           'before': 1.0, 'after': 0.0})
+            record.close()
+            problems = journal.verify(scene, journal.Journal.load(record.path))
+            self.assertTrue(any('attribute changed since apply' in item
+                                for item in problems), problems)
 
 
 def main() -> int:

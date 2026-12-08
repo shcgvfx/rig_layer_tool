@@ -223,21 +223,7 @@ class FakeScene:
         else:
             self.nodes[node]['locked'].discard(attr)
 
-    # -------------------------------------------------------------- node state
-    # Maya normalises nodeState: writing 1 (HasNoEffect) reads back as 2
-    # (Blocking). The fake does the same, so an offline test cannot pass on a
-    # value Maya would never report.
-    _NODE_STATE_READBACK = {1: 2}
-
-    def get_node_state(self, node: str) -> int:
-        return int(self.nodes[node]['attrs'].get('nodeState', 0))
-
-    def set_node_state(self, node: str, value: int) -> None:
-        value = int(value)
-        stored = self._NODE_STATE_READBACK.get(value, value)
-        self.nodes[node]['attrs']['nodeState'] = stored
-        self.log.append('nodeState {} = {!r}'.format(node, stored))
-
+    # ------------------------------------------------------------ connections
     def src_of(self, plug: str) -> str:
         for source, destination in self.links:
             if destination == plug:
@@ -245,9 +231,9 @@ class FakeScene:
         return ''
 
     def same_plug(self, first: str, second: str) -> bool:
-        return first == second or self._long_plug(first) == self._long_plug(second)
+        return first == second or self.long_plug(first) == self.long_plug(second)
 
-    def _long_plug(self, plug: str) -> str:
+    def long_plug(self, plug: str) -> str:
         if '.' not in plug:
             return self.long(plug) or plug
         node, attr = plug.rsplit('.', 1)
@@ -484,6 +470,21 @@ class FakeScene:
 
     def constraint_aliases(self, node: str, kind: str) -> List[str]:
         return list(self.nodes[node]['extra'].get('aliases') or [])
+
+    def constraint_weight_plugs(self, node: str, kind: str) -> List[str]:
+        return [node + '.' + alias for alias in self.constraint_aliases(node, kind)]
+
+    def constraint_output_links(self, node: str) -> List[tuple]:
+        result: List[tuple] = []
+        for source, destination in self.links:
+            if source.rsplit('.', 1)[0] != node:
+                continue
+            if not source.rsplit('.', 1)[-1].startswith('constraint'):
+                continue
+            pair = (self.long_plug(source), self.long_plug(destination))
+            if pair not in result:
+                result.append(pair)
+        return result
 
     # ---------------------------------------------------------- driven keys
     def driven_key(self, driver: str, driven: str, keys: List[Dict[str, Any]],

@@ -32,7 +32,8 @@ from PySide6 import QtCore, QtWidgets
 from rig_layers.core import store
 from rig_layers.core.schema import Layer, Manifest, Ref, Row
 from rig_layers.core.testing import FakeScene
-from rig_layers.ui.dialog import LAYER_COLUMNS, ROW_COLUMNS, TABS, Dialog
+from rig_layers.ui.dialog import (LAYER_COLUMNS, RELEASE_DISCONNECT, RELEASE_ZERO,
+                                      ROW_COLUMNS, TABS, Dialog)
 
 # Synthetic fixtures, not names from any production rig.
 RIG = 'rig_root'
@@ -46,7 +47,7 @@ BUTTONS = (
     'Export checked', 'Export all', 'Export layer',
     'Import layers...',
     'Preview', 'Apply', 'Apply next step', 'Show plan', 'Revert...',
-    'Release constraints', 'Restore constraints',
+    'Release (zero)', 'Release (disconnect)', 'Restore constraints',
     'Remove layer', 'Refresh', 'Close',
 )
 # One plan button covers every tab, so the per-tab one is gone.
@@ -647,9 +648,13 @@ class RemoveLayerTests(_DialogCase):
 
 
 class ConstraintReleaseTests(_DialogCase):
-    """Release turns the checked constraints off; Restore brings them back."""
+    """Two ways to stop the checked constraints from driving, and one Restore."""
 
     NODE = SYSTEM + '|handle_grp|pc1'
+    WEIGHT = NODE + '.handle_grp_w0'
+    OUTPUT = NODE + '.constraintTranslateX'
+    DESTINATION = SKELETON + '|base_jnt.translateX'
+    DRIVER = RIG + '|switch_ctl.ik_fk'
 
     def setUp(self):
         super().setUp()
@@ -657,14 +662,18 @@ class ConstraintReleaseTests(_DialogCase):
         self.scene.add(RIG, 'transform')
         self.scene.add(SKELETON, 'transform', RIG)
         self.scene.add(SYSTEM, 'transform', RIG)
+        self.scene.add(RIG + '|switch_ctl', 'transform', RIG,
+                       attrs={'ik_fk': 1.0}, types={'ik_fk': 'double'})
         self.scene.add(SKELETON + '|base_jnt', 'joint', SKELETON)
         self.scene.add(SYSTEM + '|handle_grp', 'transform', SYSTEM)
         self.scene.add(self.NODE, 'pointConstraint', SYSTEM + '|handle_grp',
-                       attrs={'nodeState': 0}, types={'nodeState': 'enum'},
+                       attrs={'handle_grp_w0': 1.0},
+                       types={'handle_grp_w0': 'double'},
                        extra={'targets': [SYSTEM + '|handle_grp'],
                               'destination': SKELETON + '|base_jnt',
                               'axes': {}, 'settings': {},
                               'aliases': ['handle_grp_w0'], 'indices': [0]})
+        self.scene.connect(self.OUTPUT, self.DESTINATION)
         self.dialog._scene = self.scene
         row = Row(id='constraint:system:handle_grp|pc1', kind='constraint',
                   ref=Ref(root='system', name='pc1', type='pointConstraint',
@@ -685,21 +694,42 @@ class ConstraintReleaseTests(_DialogCase):
     def journals(self):
         return os.path.join(self.folder, '.rig_layers', 'journals')
 
-    def test_release_turns_the_checked_constraint_off_and_keeps_the_node(self):
-        self.dialog.release_constraints()
-        # Maya reads HasNoEffect back as Blocking.
-        self.assertEqual(self.scene.get_node_state(self.NODE), 2)
+    def test_release_zero_writes_every_weight_to_zero(self):
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 0.0)
+        # The output stays connected, so the node and its wiring are untouched.
+        self.assertEqual(self.scene.src_of(self.DESTINATION), self.OUTPUT)
         self.assertTrue(self.scene.exists(self.NODE))
-        self.assertIn('released 1 constraint(s)', self.log())
+        self.assertIn('released 1 constraint(s) by zero', self.log())
 
-    def test_restore_puts_the_state_back(self):
-        self.dialog.release_constraints()
+    def test_release_zero_cuts_a_weight_another_node_drives(self):
+        self.scene.connect(self.DRIVER, self.WEIGHT)
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertEqual(self.scene.src_of(self.WEIGHT), '')
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 0.0)
+
+    def test_restore_puts_a_zero_release_back(self):
+        self.scene.connect(self.DRIVER, self.WEIGHT)
+        self.dialog.release_constraints(RELEASE_ZERO)
         self.dialog.restore_constraints()
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
-        self.assertIn('restored 1 constraint(s)', self.log())
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
+        self.assertEqual(self.scene.src_of(self.WEIGHT), self.DRIVER)
+        self.assertIn('restored 2 op(s) from the zero release', self.log())
+
+    def test_release_disconnect_takes_the_outputs_off(self):
+        self.dialog.release_constraints(RELEASE_DISCONNECT)
+        self.assertEqual(self.scene.src_of(self.DESTINATION), '')
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
+        self.assertIn('released 1 constraint(s) by disconnect', self.log())
+
+    def test_restore_puts_a_disconnect_release_back(self):
+        self.dialog.release_constraints(RELEASE_DISCONNECT)
+        self.dialog.restore_constraints()
+        self.assertEqual(self.scene.src_of(self.DESTINATION), self.OUTPUT)
+        self.assertIn('restored 1 op(s) from the disconnect release', self.log())
 
     def test_the_release_journal_is_marked_reverted_after_a_restore(self):
-        self.dialog.release_constraints()
+        self.dialog.release_constraints(RELEASE_ZERO)
         self.assertEqual(len(Dialog._release_journals(self.journals())), 1)
         self.dialog.restore_constraints()
         self.assertEqual(Dialog._release_journals(self.journals()), [])
@@ -708,46 +738,70 @@ class ConstraintReleaseTests(_DialogCase):
         self.select(3, 0)
         self.dialog.tables[3].item(0, 0).setCheckState(
             QtCore.Qt.CheckState.Unchecked)
-        self.dialog.release_constraints()
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
         self.assertEqual(self.probe.kinds(), ['info'])
 
     def test_an_unticked_layer_is_left_alone(self):
         self.dialog.trees[3].topLevelItem(0).setCheckState(
             0, QtCore.Qt.CheckState.Unchecked)
-        self.dialog.release_constraints()
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
         self.assertEqual(self.probe.kinds(), ['info'])
 
     def test_restore_without_a_release_only_says_so(self):
         self.dialog.restore_constraints()
         self.assertEqual(self.probe.kinds(), ['info'])
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
 
-    def test_a_node_that_is_already_off_is_left_alone(self):
-        self.scene.set_node_state(self.NODE, 1)
-        self.dialog.release_constraints()
-        self.assertIn('left alone', self.log())
-        self.dialog.restore_constraints()
-        self.assertEqual(self.probe.kinds(), ['info', 'info'])
-        self.assertEqual(self.scene.get_node_state(self.NODE), 2)
+    def test_a_second_zero_press_says_it_is_already_released(self):
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.probe.calls = []
+        self.dialog.release_constraints(RELEASE_ZERO)
+        self.assertIn('already released', self.log())
+        self.assertEqual(self.probe.kinds(), ['info'])
+        # Nothing was written a second time, so the first journal is still the
+        # open one and Restore can still undo it.
+        self.assertEqual(len(Dialog._release_journals(self.journals())), 1)
+
+    def test_a_second_disconnect_press_says_it_is_already_released(self):
+        self.dialog.release_constraints(RELEASE_DISCONNECT)
+        self.probe.calls = []
+        self.dialog.release_constraints(RELEASE_DISCONNECT)
+        self.assertIn('already released', self.log())
+        self.assertEqual(self.probe.kinds(), ['info'])
+
+    def test_a_constraint_without_a_target_has_nothing_to_release(self):
+        self.scene.nodes[self.NODE]['extra']['aliases'] = []
+        self.scene.disconnect(self.OUTPUT, self.DESTINATION)
+        for mode in (RELEASE_ZERO, RELEASE_DISCONNECT):
+            self.probe.calls = []
+            self.dialog.release_constraints(mode)
+            self.assertIn('nothing to release', self.log())
+            self.assertEqual(self.probe.kinds(), ['info'])
 
     def test_a_row_that_is_not_a_constraint_is_reported(self):
         self.dialog.layers[0].rows[0].ref = Ref(
             root='system', name='handle_grp', type='transform', rel='handle_grp')
         self.dialog.fill_trees()
-        self.dialog.release_constraints()
+        self.dialog.release_constraints(RELEASE_ZERO)
         self.assertIn('is a transform, not a constraint', self.log())
         self.assertEqual(self.probe.kinds(), ['info'])
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
 
     def test_a_second_restore_has_nothing_left_to_do(self):
-        self.dialog.release_constraints()
+        self.dialog.release_constraints(RELEASE_ZERO)
         self.dialog.restore_constraints()
         self.probe.calls = []
         self.dialog.restore_constraints()
         self.assertEqual(self.probe.kinds(), ['info'])
-        self.assertEqual(self.scene.get_node_state(self.NODE), 0)
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
+
+    def test_an_unknown_mode_is_refused(self):
+        with self.assertRaises(ValueError):
+            self.dialog.release_constraints('nodeState')
+        self.assertEqual(self.scene.get_attr(self.WEIGHT), 1.0)
+
 
 
 def main() -> int:

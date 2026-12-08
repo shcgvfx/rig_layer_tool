@@ -187,20 +187,7 @@ class MayaScene:
     def set_locked(self, plug: str, locked: bool) -> None:
         self.cmds.setAttr(plug, lock=bool(locked))
 
-    # -------------------------------------------------------------- node state
-    def get_node_state(self, node: str) -> int:
-        """nodeState as Maya reports it, not as it was written.
-
-        Maya normalises the value: writing 1 (HasNoEffect) reads back as 2
-        (Blocking). A journal therefore has to store what this returns after a
-        write, or its verify would report every released node as changed.
-        """
-        return int(self.cmds.getAttr(node + '.nodeState'))
-
-    def set_node_state(self, node: str, value: int) -> None:
-        """Write nodeState. No type flag: Maya 2027 refuses -type for an enum."""
-        self.cmds.setAttr(node + '.nodeState', int(value))
-
+    # ------------------------------------------------------------ connections
     def src_of(self, plug: str) -> str:
         return self.cmds.connectionInfo(plug, sourceFromDestination=True) or ''
 
@@ -211,9 +198,14 @@ class MayaScene:
         carries the long path, so a plain string compare reports a connection
         that is already there as "already driven".
         """
-        return first == second or self._long_plug(first) == self._long_plug(second)
+        return first == second or self.long_plug(first) == self.long_plug(second)
 
-    def _long_plug(self, plug: str) -> str:
+    def long_plug(self, plug: str) -> str:
+        """The long form of a plug.
+
+        A connection query answers with short names, and a journal has to store
+        something a later query can compare against.
+        """
         if '.' not in plug:
             return self.long(plug) or plug
         node, attr = plug.rsplit('.', 1)
@@ -767,6 +759,34 @@ class MayaScene:
 
     def constraint_aliases(self, node: str, kind: str) -> List[str]:
         return getattr(self.cmds, kind)(node, query=True, weightAliasList=True) or []
+
+    def constraint_weight_plugs(self, node: str, kind: str) -> List[str]:
+        """Every target weight plug of a constraint, in target order.
+
+        Empty for a constraint with no target, which is the one kind of
+        constraint that has nothing to release.
+        """
+        return [node + '.' + alias for alias in self.constraint_aliases(node, kind)]
+
+    def constraint_output_links(self, node: str) -> List[tuple]:
+        """(constraint output plug, destination plug) for every output in use.
+
+        A constraint drives its destination through leaf outputs such as
+        constraintTranslateX, and a rig can leave some of them unconnected. The
+        compound outputs carry no connection of their own, so they add nothing
+        here. Both ends come back long, because a connection query answers with
+        short names.
+        """
+        result: List[tuple] = []
+        for attr in self.cmds.listAttr(node) or []:
+            if not attr.startswith('constraint'):
+                continue
+            plug = node + '.' + attr
+            for destination in self.dsts_of(plug):
+                pair = (self.long_plug(plug), self.long_plug(destination))
+                if pair not in result:
+                    result.append(pair)
+        return result
 
     # ------------------------------------------------------------ driven keys
     def driven_key(self, driver: str, driven: str, keys: List[Dict[str, Any]],

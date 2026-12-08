@@ -168,15 +168,22 @@ rig_layer_tool.bat help     사용법
 
 ## 제약 해제와 복구
 
-`Release constraints` 는 체크한 제약 행의 구동을 멈춘다. 지우거나 연결을 끊지 않고 각 제약 노드의 `nodeState` 만 끈다. 조인트와 컨트롤러를 움직인 뒤 `Restore constraints` 를 누르면 같은 노드가 그대로 돌아온다.
+체크한 제약 행의 구동을 멈추는 버튼은 둘이고, 어느 쪽도 노드를 지우지 않는다.
+
+- `Release (zero)` 는 각 제약의 타깃 가중치를 전부 0 으로 쓴다. 제약 노드와 출력 연결은 그대로 남는다.
+- `Release (disconnect)` 는 제약 출력을 구동 대상 노드에서 떼어 낸다. 가중치는 그대로다.
+
+조인트와 컨트롤러를 움직인 뒤 `Restore constraints` 를 누르면 같은 노드가 그대로 돌아온다. 저널 헤더에 방식이 기록되므로 버튼 하나로 두 방식을 모두 되돌린다.
 
 - 체크한 레이어의 `constraint` kind 행 중 `Use` 가 켜진 행만 건드린다. 그래서 제약 하나만 따로 해제할 수 있다.
 - `ref` 가 이 씬의 제약 노드로 해석되지 않는 행은 추측하지 않고 보고만 한다.
-- `nodeState` 가 없거나 잠겨 있거나 이미 `Normal` 이 아닌 노드는 보고만 하고 그대로 둔다.
+- 다른 노드가 구동하는 가중치는 쓸 수 없으므로, `Release (zero)` 가 그 구동 연결을 먼저 끊고 `Restore constraints` 가 값을 되돌린 뒤 다시 잇는다.
+- 타깃도 출력도 없는 제약은 해제할 것이 없으므로 보고하고 건너뛴다.
+- 이미 해제된 제약은 그대로 두고 "already released" 로 보고한다. 그래서 두 번째로 눌러도 저널을 하나 더 쓰지 않는다.
+- pole vector 제약은 `constraint` 행이 아니라 IK 핸들 행에 속하므로 여기서는 해제되지 않는다.
 - 해제도 적용처럼 저널에 남으므로, 크래시나 파일 리로드 뒤에도 `Restore constraints` 가 동작한다.
 - `Restore constraints` 는 되돌리지 않은 해제 중 가장 최근 하나만 되돌린다. 한 번 더 누르면 그 앞의 해제로 넘어간다. `Apply next step` 의 단계 기록은 건드리지 않는다.
-- Maya 는 해제 상태를 쓴 값 `HasNoEffect`(1)가 아니라 `Blocking`(2)으로 돌려준다. 그래서 저널에는 쓴 값이 아니라 다시 읽은 값을 남긴다.
-- 노드 하나를 쓰고 기록하기 전에 크래시가 나면, 그 노드는 저널에 없이 해제된 채로 남는다. `Restore constraints` 는 그것을 볼 수 없으므로 `nodeState` 를 직접 되돌린다.
+- 모든 op 는 씬을 바꾸기 전에 기록된다. 그 뒤 쓰기가 실패하면 씬에 없는 op 가 저널에 남으므로, `Restore constraints` 가 불일치를 보고하고 강제 여부를 묻는다.
 
 ## 복구
 
@@ -197,7 +204,7 @@ rig_layer_tool.bat test
 python rig_layer_tool/validation/analyze_layer_order.py <레이어 폴더>
 ```
 
-오프라인 181개 테스트(`test_rig_layers_offline.py` 147개, `test_rig_layers_dependencies.py` 34개)가 가짜 씬으로 캡처, 적용, 저널, 되돌리기를 검증한다.
+오프라인 183개 테스트(`test_rig_layers_offline.py` 149개, `test_rig_layers_dependencies.py` 34개)가 가짜 씬으로 캡처, 적용, 저널, 되돌리기를 검증한다.
 `analyze_layer_order.py` 는 내보낸 레이어 폴더를 읽기 전용으로 검사해, import 때 복원할 루트와 행 순서, 레이어 간 참조를 보고한다.
 `probe_ik_in_ma.py` 는 ASCII `.ma` 를 읽기 전용으로 파싱해 IK 핸들마다 시작 조인트, 끝 이펙터, 그 이펙터의 부모를 출력한다.
 `probe_ma_lines.py` 는 `.ma` 에서 특정 이름이 들어간 원본 줄을 보여준다.
@@ -221,7 +228,7 @@ Maya 는 이때 `endEffector` 에 조인트를 넘기면 `<시작 조인트> is 
 
 실행 파일은 오프라인 경로까지 검증했다.
 
-- `run.py`: `help` 0, `selftest` 0(181 통과), `show`/`install`/`uninstall`/인자 없음 2(Maya 필요 안내),
+- `run.py`: `help` 0, `selftest` 0(183 통과), `show`/`install`/`uninstall`/인자 없음 2(Maya 필요 안내),
   모르는 명령 2. 폴더 탐색은 `__file__`, `RIG_LAYER_TOOL_DIR`, `sys.path` 순서로 확인했다.
 - `rig_layer_tool.bat`: `help` 0, `test` 0, 모르는 인자 2. 실패하는 python 을 주면 그 종료 코드를
   그대로 돌려준다(7 확인). launch 분기는 `MAYA_EXE` 을 스텁으로 바꿔 `start` 가
@@ -236,9 +243,11 @@ Maya 는 이때 `endEffector` 에 조인트를 넘기면 `<시작 조인트> is 
 노멀 잠금 상태가 다른 셰이프 77개였다.
 
 **`channels` 레이어는 이제 오프라인만이 아니다.** 위 왕복 검증이 `channels` 레이어(channels 행 427개)를 포함한 실제 리그를
-캡처·적용·비교했다. `validation/maya_roundtrip/release_restore.py` 는 같은 리그에서 `Release constraints` 와
+캡처·적용·비교했다. `validation/maya_roundtrip/release_restore.py` 는 같은 리그에서 두 해제 방식과
 `Restore constraints` 를 실제 다이얼로그 메서드로 실행한다(Qt 부분만 대체). 제약 레이어 3개의 제약 행 81개가 하나도
-빠짐없이 해석됐고, 노드는 전부 그대로 남았고, 확인용 제약의 목적지는 해제 중에는 타깃을 따라가지 않다가 복구 후 다시
-따라갔고, `nodeState` 는 전부 원래 값으로 돌아왔고, 복구 후 최대 매트릭스 차이는 0.0 이었고, 해제 저널에는 reverted
-표시가 남았다. 이 실행에서는 행 테이블과 `refresh()` 를 대체했고 모든 행이 체크된 상태였다. 그래서 `Use` 필터와
-Qt 버튼 배선은 다이얼로그 테스트가 맡는다.
+빠짐없이 해석됐고, 그중 5개는 해제할 것이 없어 보고만 됐다. `Release (zero)` 는 가중치를 전부 0 으로 쓰고
+16개 제약에 걸린 구동 가중치 28개를 모두 끊었고 출력 연결은 그대로 두었다. `Release (disconnect)` 는 출력 378개를
+떼어 내고 가중치는 그대로 두었다. 두 방식 모두 확인용 제약의 목적지는 해제 중에는 타깃을 따라가지 않다가 복구 후 다시
+따라갔고, 가중치와 연결은 전부 그대로 돌아왔고, 복구 후 최대 매트릭스 차이는 0.0 이었고, 노드는 전부 남았고, 해제 저널에는
+reverted 표시가 남았다. 이 실행에서는 행 테이블과 `refresh()` 를 대체했고 모든 행이 체크된 상태였다. 그래서 `Use` 필터와
+Qt 버튼 배선은 다이얼로그 테스트가 맡는다. 이 리그의 pole vector 제약 4개는 IK 핸들 행에 속하므로 이 실행이 다루지 않는다.
