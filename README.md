@@ -24,7 +24,8 @@ Read this before the first export. The tool restores structure and pose, not the
 | Constraints | Only `parentConstraint`, `pointConstraint`, `orientConstraint`, `scaleConstraint`, `aimConstraint` and `poleVectorConstraint`. Any other type is `unsupported`. |
 | Animation | Driven keys only. Time-based keyframes (`animCurveTA`, `animCurveTL`, `animCurveUT`, …) are never captured and have no kind. |
 | Utility nodes | Constraint nodes, `ikHandle`, `ikEffector`, `skinCluster`, `dagPose`, `objectSet`, `shadingEngine`, `unitConversion`, `timeToUnitConversion`, `time1` and every `animCurve*` are never captured as utility rows, because another row kind owns them or Maya recreates them. The bind pose is therefore not stored. |
-| Deformers | `skinCluster` only. Other deformers are not captured. |
+| Mesh and skin | Not captured. Mesh rows and skin rows are out of this build; a mesh or skin row in an older file is reported and dropped on import, and the rest of the file still loads. |
+| Deformers | Not captured. |
 | References | Maya references are not handled. |
 | Mesh normals | Points, connectivity, UV sets, hard and soft edges, shading and display are captured and restored. The stored normals are not written back and not locked: `lockVertexNormals` re-derives them and `setFaceVertexNormal` crashes this build. On a 79-shape restore the worst normal difference was 1.1e-06 and the normal lock state differed on 77 shapes. |
 | Custom attributes | An attribute that has a parent or is multi (compound or array) is captured as `unsupported`, and so is an attribute without a name or type, or an enum without values. Such a row is reported `unsupported` and skipped. |
@@ -34,7 +35,7 @@ Read this before the first export. The tool restores structure and pose, not the
 
 - It never overwrites a destination that is locked or already driven; the row is reported and skipped.
 - It never unlocks a plug behind your back. Revert is the one place that unlocks, and only a lock the run added itself.
-- It never changes the scene on Export, Import, Preview or `Show plan`; only Apply, the tab Apply, `Apply next step` and `Revert...` do.
+- It never changes the scene on Export, Import, Preview or `Show plan`; only Apply, `Apply next step` and `Revert...` do.
 
 ## Layout
 
@@ -59,10 +60,10 @@ from rig_layers.shelf import install_shelf
 install_shelf.install()          # adds the RigLayers button to the safe_rig_tools shelf
 ```
 
-`<rig_layer_tool folder>` is the folder that holds `run.py`: the script folder this tool is set up in. It usually sits inside the Maya preferences folder, for example `.../mca_preferences/MCAEditor/scripts/rig_layer_tool`. You do not have to keep that layout — any folder works as long as `sys.path` points at it.
+`<rig_layer_tool folder>` is the folder that holds `run.py`: the script folder this tool is set up in. It usually sits inside the Maya preferences folder, for example `.../<Maya preferences>/scripts/rig_layer_tool`. You do not have to keep that layout — any folder works as long as `sys.path` points at it.
 The button command fixes `sys.path` itself, so it also works in a new session.
 `install()` selects the `safe_rig_tools` tab and prints one line of result.
-If the old `MCA Rig` tab is still there, remove it with `install_shelf.remove_shelf('MCA Rig')`.
+If a tab from an older version is still there, remove it with `install_shelf.remove_shelf(<old tab name>)`.
 Use `install_shelf.status()` to see where the button is.
 If the module was already imported in this session, refresh it with `importlib.reload(install_shelf)`.
 To open the dialog directly:
@@ -140,7 +141,7 @@ rig_layer_tool.bat help     usage
 
 ## Usage
 
-1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind. Each root also gets a `channels` layer (`S4_<root>_channels`) listed after its per-tab layers: transform limits, locks, visibility, rotate order and the transform switches, and nothing else. Each root also gets a constraints layer (`S3_<root>_constraints`) holding only its constraint rows. It requires that root's tab 3 layer whenever that layer holds IK handles, so the constraints are applied after the handles they drive.
+1. Pick nodes in the Outliner and press `Register selection`. If the picked nodes are not under any root, a root key is created for them and the layers are filled per kind. There is one layer per tab and the tabs are not cumulative: 1 Joint (`joint`, `transform`), 2 Joint + Controller (`controller`), 3 Locator (`locator`), 4 IK Handler (`ik_handle`), 5 Constraint (`constraint`), 6 Driven Key (`driven_key`). Each root also gets three auxiliary layers on the last tab (`S6_<root>_connections`, `S6_<root>_utility`, `S6_<root>_channels`): attribute connections, utility nodes, and transform limits, locks, visibility, rotate order and the transform switches. The constraint layer (tab 5) requires that root's IK layer (tab 4) whenever that layer holds IK handles, so the constraints are applied after the handles they drive. Mesh and skin are not captured.
    Untick `Register selection with its children` to capture only the picked nodes; keep it ticked to capture everything below them.
 2. Add root keys (skeleton, system, controls, envelop) by hand or load a profile, then bring exported JSON layers back with `Import layers...`.
    `Import layers...` takes several JSON files at once from the file dialog. They are read in the order picked, and a file that cannot be read is reported and skipped. The root mapping a layer file carries (`roots`) is taken from the file, or from the `manifest.json` beside it for older files, and only keys missing from the root table are added. Moving a file on its own loses its roots, so move `manifest.json` with it.

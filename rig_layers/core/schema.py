@@ -8,13 +8,18 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
-FORMAT_MANIFEST = 'mca_rig_layers_manifest'
-FORMAT_LAYER = 'mca_rig_layer'
+FORMAT_MANIFEST = 'rig_layers_manifest'
+FORMAT_LAYER = 'rig_layer'
 VERSION = 1
 
 KINDS = ('joint', 'transform', 'controller', 'locator', 'constraint',
          'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin',
          'channels')
+
+# Kinds that are no longer captured. They stay readable so a layer file written
+# before they were dropped still loads, and the dialog reports and drops those
+# rows on import instead of refusing the whole file.
+LEGACY_KINDS = ('mesh', 'skin')
 
 # Kinds that create nothing: they only read the state of a node another row
 # owns. A layer holding such rows must never be treated as the layer that
@@ -33,15 +38,30 @@ POSE_CHANGED = 'pose_changed'
 
 APPLYABLE = (OK,)
 
-# Tabs are views over layer sets, not separate schemas.
+# Tabs are views over layer sets, not separate schemas. Each tab is one layer
+# of its own now, so the kind sets are no longer cumulative: tab 4 holds IK
+# handles only, not everything the earlier tabs hold. The last tab also carries
+# the auxiliary layers (connection, utility, channels) because those apply
+# last of all.
 TAB_KINDS = {
     1: ('joint', 'transform'),
     2: ('joint', 'transform', 'controller'),
-    3: ('joint', 'transform', 'controller', 'locator', 'constraint',
-        'ik_handle', 'connection', 'utility'),
-    4: ('joint', 'transform', 'controller', 'locator', 'constraint',
-        'ik_handle', 'connection', 'driven_key', 'mesh', 'utility', 'skin',
-        'channels'),
+    3: ('locator',),
+    4: ('ik_handle',),
+    5: ('constraint',),
+    6: ('driven_key', 'connection', 'utility', 'channels', 'mesh', 'skin'),
+}
+
+# The tab one kind belongs to. A layer that mixes kinds lands on the last tab
+# its kinds need, so an old cumulative layer still has a home.
+KIND_TAB = {
+    'joint': 1, 'transform': 1,
+    'controller': 2,
+    'locator': 3,
+    'ik_handle': 4,
+    'constraint': 5,
+    'driven_key': 6, 'connection': 6, 'utility': 6, 'channels': 6,
+    'mesh': 6, 'skin': 6,
 }
 
 # Kinds applied after plain nodes, in this order, inside one layer. A utility
@@ -355,9 +375,12 @@ def referenced_root_keys(layer: Layer) -> List[str]:
 
 
 def tab_for_kinds(kinds) -> int:
-    """Smallest tab whose kind set covers every kind."""
-    wanted = set(kinds)
-    for tab in sorted(TAB_KINDS):
-        if wanted.issubset(set(TAB_KINDS[tab])):
-            return tab
-    return max(TAB_KINDS)
+    """The tab a layer with these kinds is listed under.
+
+    Tabs are separate layers now, so this is not "the smallest tab that covers
+    every kind" any more: it is the last tab the kinds need, which keeps a
+    mixed layer (an old cumulative export, for instance) on one tab instead of
+    splitting it.
+    """
+    tabs = {KIND_TAB.get(kind, max(TAB_KINDS)) for kind in kinds}
+    return max(tabs) if tabs else 1

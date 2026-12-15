@@ -50,8 +50,9 @@ BUTTONS = (
     'Release (zero)', 'Release (disconnect)', 'Restore constraints',
     'Remove layer', 'Refresh', 'Close',
 )
-# One plan button covers every tab, so the per-tab one is gone.
-REMOVED_BUTTONS = ('Scan scene', 'Show this tab plan')
+# One plan button covers every tab, and ticking layers in the tree already
+# selects what Apply runs, so the per-tab Apply is gone too.
+REMOVED_BUTTONS = ('Scan scene', 'Show this tab plan', 'Apply this tab only')
 
 OPTIONS = (
     'Save a scene copy before Apply (needs Maya write access)',
@@ -77,7 +78,7 @@ def _layer(layer_id, tab, scope, rows, requires=()):
 
 
 def build_layers():
-    """Four layers over two roots. Tab 3 is deliberately empty."""
+    """Four layers over two roots. Tabs 4, 5 and 6 are deliberately empty."""
     return [
         _layer('L01', 1, 'skeleton', [
             _row('joint:skeleton:base_jnt', 'joint', 'skeleton', 'base_jnt',
@@ -93,9 +94,9 @@ def build_layers():
             _row('controller:skeleton:base_ctl', 'controller', 'skeleton',
                  'base_ctl', 'base_ctl', 'transform'),
         ], requires=['L01']),
-        _layer('L04', 4, 'system', [
-            _row('mesh:system:guide_geo', 'mesh', 'system', 'guide_geo',
-                 'guide_geo', 'transform'),
+        _layer('L04', 3, 'system', [
+            _row('locator:system:guide_loc', 'locator', 'system', 'guide_loc',
+                 'guide_loc', 'transform'),
         ]),
     ]
 
@@ -209,11 +210,13 @@ class _DialogCase(unittest.TestCase):
 
 
 class DialogStructureTests(_DialogCase):
-    def test_four_tabs_with_their_titles(self):
+    def test_six_tabs_with_their_titles(self):
         titles = [self.dialog.tabs.tabText(index)
                   for index in range(self.dialog.tabs.count())]
         self.assertEqual(titles, [title for _tab, title in TABS])
-        self.assertEqual(len(titles), 4)
+        self.assertEqual(len(titles), 6)
+        self.assertEqual(titles, ['Joint', 'Joint + Controller', 'Locator',
+                                  'IK Handler', 'Constraint', 'Driven Key'])
 
     def test_tree_and_row_columns(self):
         for tab, _title in TABS:
@@ -260,7 +263,7 @@ class DialogStructureTests(_DialogCase):
 class TreeAndRowTests(_DialogCase):
     def test_layers_land_in_their_own_tab(self):
         counts = {tab: self.dialog.trees[tab].topLevelItemCount() for tab, _title in TABS}
-        self.assertEqual(counts, {1: 2, 2: 1, 3: 0, 4: 1})
+        self.assertEqual(counts, {1: 2, 2: 1, 3: 1, 4: 0, 5: 0, 6: 0})
 
     def test_a_tree_row_shows_the_layer_summary(self):
         item = self.dialog.trees[1].topLevelItem(0)
@@ -276,12 +279,6 @@ class TreeAndRowTests(_DialogCase):
                                                             'reason': 'locked'}}
         self.dialog.fill_trees()
         self.assertEqual(self.dialog.trees[1].topLevelItem(0).text(5), '1 blocked')
-
-    def test_the_tab_apply_button_counts_its_own_layers_and_rows(self):
-        self.assertEqual(self.dialog.tab_buttons[1].text(),
-                         'Apply this tab only (2 layer(s), 3 row(s))')
-        self.assertEqual(self.dialog.tab_buttons[3].text(),
-                         'Apply this tab only (0 layer(s), 0 row(s))')
 
     def test_the_selected_layer_fills_the_row_table(self):
         self.select(1, 0)
@@ -333,10 +330,11 @@ class SelectionTests(_DialogCase):
         _layers, row_ids = self.dialog.checked_rows()
         self.assertEqual(len(row_ids), 4)
 
-    def test_tab_selection_is_that_tab_only(self):
-        layers, row_ids = self.dialog.tab_selection(2)
-        self.assertEqual([layer.id for layer in layers], ['L03'])
-        self.assertEqual(len(row_ids), 1)
+    def test_unticking_every_layer_of_a_tab_leaves_the_others(self):
+        self.dialog.trees[1].topLevelItem(0).setCheckState(
+            0, QtCore.Qt.CheckState.Unchecked)
+        layers, _row_ids = self.dialog.checked_rows()
+        self.assertEqual([layer.id for layer in layers], ['L02', 'L03', 'L04'])
 
 
 class ExportTests(_DialogCase):
@@ -441,14 +439,6 @@ class PlanTests(_DialogCase):
         self.assertIn('next: 1/4 L01', text)
         self.assertIsNone(self.dialog._scene)
 
-    def test_a_tab_plan_covers_that_tab_only(self):
-        self.dialog.show_plan(2)
-        self.assertIn('tab 2 plan (this tab only): 1 step(s)', self.log())
-
-    def test_an_empty_tab_plan_says_so(self):
-        self.dialog.show_plan(3)
-        self.assertIn('tab 3 plan: this tab holds no layer', self.log())
-
     def test_a_step_that_was_applied_is_marked_done(self):
         self.dialog._sync_step_signature()
         self.dialog._step_done = ['L01']
@@ -459,7 +449,7 @@ class PlanTests(_DialogCase):
 
     def test_a_plan_never_reaches_the_scene(self):
         self.dialog.show_plan()
-        self.dialog.show_plan(1)
+        self.dialog.show_plan()
         self.assertIsNone(self.dialog._scene)
         self.assertEqual(self.probe.kinds(), [])
 
@@ -468,13 +458,6 @@ class ApplyGuardTests(_DialogCase):
     def test_apply_without_checked_rows_only_says_so(self):
         self.untick_every_layer()
         self.dialog.apply()
-        self.assertEqual(self.probe.kinds(), ['info'])
-        self.assertIsNone(self.dialog._scene)
-
-    def test_apply_tab_without_checked_rows_only_says_so(self):
-        self.dialog.trees[2].topLevelItem(0).setCheckState(
-            0, QtCore.Qt.CheckState.Unchecked)
-        self.dialog.apply_tab(2)
         self.assertEqual(self.probe.kinds(), ['info'])
         self.assertIsNone(self.dialog._scene)
 
@@ -559,6 +542,24 @@ class ImportTests(_DialogCase):
         self.probe.answers['files'].append([os.path.join(src, 'L09.json')])
         self.dialog.import_layer()
         self.assertIn('written before the captured kinds were recorded', self.log())
+
+    def test_import_drops_legacy_mesh_rows_and_says_so(self):
+        src = self.path('legacy')
+        os.makedirs(src, exist_ok=True)
+        old = _layer('L11', 4, 'system', [
+            _row('mesh:system:guide_geo', 'mesh', 'system', 'guide_geo',
+                 'guide_geo', 'transform'),
+            _row('locator:system:guide_loc', 'locator', 'system', 'guide_loc',
+                 'guide_loc', 'transform'),
+        ])
+        store.write_layer(src, old)
+        self.dialog.layers = []
+        self.probe.answers['files'].append([os.path.join(src, 'L11.json')])
+        self.dialog.import_layer()
+        layer = next(item for item in self.dialog.layers if item.id == 'L11')
+        self.assertEqual([row.kind for row in layer.rows], ['locator'])
+        self.assertIn('dropped 1', self.log())
+        self.assertIn('mesh and skin are no longer', self.log())
 
     def test_import_adds_only_the_missing_root_keys(self):
         src = self.source()

@@ -12,7 +12,11 @@ from typing import Any, Dict, Iterable, List, Sequence, Tuple
 
 SELECTION_PREFIX = 'S'
 CHANNELS_SUFFIX = 'channels'
-CONSTRAINTS_SUFFIX = 'constraints'
+CONNECTIONS_SUFFIX = 'connections'
+UTILITY_SUFFIX = 'utility'
+# The auxiliary layers are listed on the last tab, and their ids sort after the
+# per-tab layers of the same root, so they are the tail of a set.
+AUX_TAB = 6
 
 
 def selection_layer_id(tab: int, root_key: str) -> str:
@@ -20,23 +24,24 @@ def selection_layer_id(tab: int, root_key: str) -> str:
     return '{}{}_{}'.format(SELECTION_PREFIX, tab, root_key)
 
 
+def aux_layer_id(root_key: str, suffix: str) -> str:
+    """Layer id Register selection uses for an auxiliary layer of one root."""
+    return '{}{}_{}_{}'.format(SELECTION_PREFIX, AUX_TAB, root_key, suffix)
+
+
 def channels_layer_id(root_key: str) -> str:
-    """Layer id Register selection uses for the channel state of one root.
-
-    It sorts after the per-tab layers of the same root, so the channel state is
-    the last layer of a set.
-    """
-    return '{}{}_{}_{}'.format(SELECTION_PREFIX, 4, root_key, CHANNELS_SUFFIX)
+    """Layer id Register selection uses for the channel state of one root."""
+    return aux_layer_id(root_key, CHANNELS_SUFFIX)
 
 
-def constraints_layer_id(root_key: str) -> str:
-    """Layer id Register selection uses for the constraints of one root.
+def connections_layer_id(root_key: str) -> str:
+    """Layer id Register selection uses for the attribute connections of one root."""
+    return aux_layer_id(root_key, CONNECTIONS_SUFFIX)
 
-    It sorts after the per-tab layers of the same root. The layer also
-    requires the tab 3 layer that holds the IK handles: a constraint drives
-    the node an IK handle already solved, so it has to be applied after it.
-    """
-    return '{}{}_{}_{}'.format(SELECTION_PREFIX, 3, root_key, CONSTRAINTS_SUFFIX)
+
+def utility_layer_id(root_key: str) -> str:
+    """Layer id Register selection uses for the utility nodes of one root."""
+    return aux_layer_id(root_key, UTILITY_SUFFIX)
 
 
 def _ref_matches(path: str, ref: Dict[str, Any]) -> bool:

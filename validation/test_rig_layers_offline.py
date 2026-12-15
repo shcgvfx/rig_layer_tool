@@ -814,12 +814,12 @@ class SelectionRegistrationTests(unittest.TestCase):
     def test_the_channel_layer_id_sorts_after_the_tab_layers(self):
         # Register selection lists the channel state last, so its id has to sort
         # after every per-tab layer of the same root.
-        self.assertEqual(registration.channels_layer_id('arm'), 'S4_arm_channels')
+        self.assertEqual(registration.channels_layer_id('arm'), 'S6_arm_channels')
         self.assertGreater(registration.channels_layer_id('arm'),
-                           registration.selection_layer_id(4, 'arm'))
+                           registration.selection_layer_id(6, 'arm'))
 
-    def test_the_channel_kind_belongs_to_tab_four(self):
-        self.assertEqual(tab_for_kinds(('channels',)), 4)
+    def test_the_channel_kind_belongs_to_the_last_tab(self):
+        self.assertEqual(tab_for_kinds(('channels',)), 6)
 
     def test_only_registered_layers_containing_the_selection_are_removed(self):
         layers = self._layers()
@@ -2011,13 +2011,15 @@ class ChannelsTests(unittest.TestCase):
 class ConstraintLayerTests(unittest.TestCase):
     """Constraints are their own layer and land after the IK handles."""
 
-    def test_the_constraint_layer_id_sorts_after_the_tab_layers(self):
-        self.assertEqual(registration.constraints_layer_id('arm'), 'S3_arm_constraints')
-        self.assertGreater(registration.constraints_layer_id('arm'),
-                           registration.selection_layer_id(3, 'arm'))
+    def test_the_constraint_layer_is_the_tab_five_layer(self):
+        # Constraints are a layer of their own now, not an extra layer beside
+        # the IK handles, so they use the tab 5 id.
+        self.assertEqual(registration.selection_layer_id(5, 'arm'), 'S5_arm')
+        self.assertGreater(registration.selection_layer_id(5, 'arm'),
+                           registration.selection_layer_id(4, 'arm'))
 
-    def test_the_constraint_kind_belongs_to_tab_three(self):
-        self.assertEqual(tab_for_kinds(('constraint',)), 3)
+    def test_the_constraint_kind_belongs_to_tab_five(self):
+        self.assertEqual(tab_for_kinds(('constraint',)), 5)
 
     def test_a_constraint_creates_its_node(self):
         # A constraint builds its node, so it has to stay in the dependency

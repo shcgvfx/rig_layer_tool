@@ -14,7 +14,7 @@ from . import kinds
 from .kinds import Context
 from .kinds.nodes import NODE_KINDS, classify
 from .kinds.utility import SKIP_TYPES as UTILITY_SKIP_TYPES
-from .schema import Layer, Row
+from .schema import LEGACY_KINDS, Layer, Row
 from .scene import CONSTRAINT_TYPES
 
 # A source of one of these types is created by the row that owns it, so a
@@ -242,8 +242,13 @@ def _capture_groups(scene, resolver, wanted, groups, layer_id: str, tab: int,
                 captured[path] = row.id
 
     utility_paths: List[str] = []
-    if 'utility' in wanted:
+    if 'utility' in wanted or 'connection' in wanted or 'driven_key' in wanted:
+        # The dependency nodes outside every root are walked even when this
+        # layer captures no utility row of its own: a connection into such a
+        # node is only found by scanning its plugs, and the connections layer
+        # does not ask for the utility kind.
         utility_paths = _utility_closure(scene, resolver, universe, skipped)
+    if 'utility' in wanted:
         for path in utility_paths:
             row = guarded(path, lambda p=path: kinds.handler('utility').capture(
                 scene, p, ctx, 'utility'))
@@ -348,6 +353,12 @@ def _capture_groups(scene, resolver, wanted, groups, layer_id: str, tab: int,
                     continue
                 kind = classify(scene, path)
                 if kind is None or kind not in NODE_KINDS:
+                    continue
+                if kind in LEGACY_KINDS:
+                    # Mesh rows are not captured any more, so the channel state
+                    # of a mesh would describe a node no row creates. Every
+                    # other node kind is kept: the channel layer captures the
+                    # state of the nodes the other layers of the set build.
                     continue
                 seen_channels.add(path)
                 row = guarded(path, lambda p=path, k=kind: kinds.handler('channels').capture(

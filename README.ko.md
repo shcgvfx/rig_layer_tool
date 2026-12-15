@@ -25,7 +25,8 @@ Maya 2027 레이어 JSON 툴. 조인트, 컨트롤러, 제약, IK 핸들, 로케
 | 제약 | `parentConstraint`, `pointConstraint`, `orientConstraint`, `scaleConstraint`, `aimConstraint`, `poleVectorConstraint` 만 지원합니다. 다른 타입은 `unsupported` 입니다. |
 | 애니메이션 | 드리븐 키만 다룹니다. 시간 기반 키프레임(`animCurveTA`, `animCurveTL`, `animCurveUT` 등)은 캡처하지 않고 해당 kind 도 없습니다. |
 | 유틸리티 노드 | 제약 노드, `ikHandle`, `ikEffector`, `skinCluster`, `dagPose`, `objectSet`, `shadingEngine`, `unitConversion`, `timeToUnitConversion`, `time1`, 모든 `animCurve*` 는 유틸리티 행으로 캡처하지 않습니다. 다른 kind 가 소유하거나 Maya 가 다시 만들기 때문입니다. 따라서 바인드 포즈는 저장되지 않습니다. |
-| 디포머 | `skinCluster` 만 다룹니다. 다른 디포머는 캡처하지 않습니다. |
+| 메시와 스킨 | 캡처하지 않습니다. mesh 행과 skin 행은 이 빌드에서 빠졌습니다. 예전 파일에 들어 있는 mesh/skin 행은 import 때 보고하고 버리며, 나머지 행은 그대로 읽습니다. |
+| 디포머 | 캡처하지 않습니다. |
 | 레퍼런스 | Maya 레퍼런스는 처리하지 않습니다. |
 | 메시 노멀 | 포인트, 폴리곤 연결, UV 세트, 하드/소프트 엣지, 셰이딩, 디스플레이는 캡처하고 복원합니다. 저장된 노멀은 다시 쓰지 않고 잠그지도 않습니다. 이 빌드에서 `lockVertexNormals` 가 노멀을 전부 다시 계산하고 `setFaceVertexNormal` 은 크래시를 일으키기 때문입니다. 셰이프 79개 복원 실측에서 최대 노멀 차이는 1.1e-06 이었고, 노멀 잠금 상태는 77개에서 달랐습니다. |
 | 커스텀 어트리뷰트 | 부모가 있거나 multi(복합·배열)인 어트리뷰트는 `unsupported` 로 캡처됩니다. 이름이나 타입이 없는 어트리뷰트, 값 목록이 없는 enum 도 마찬가지입니다. 그런 행은 `unsupported` 로 보고하고 건너뜁니다. |
@@ -35,7 +36,7 @@ Maya 2027 레이어 JSON 툴. 조인트, 컨트롤러, 제약, IK 핸들, 로케
 
 - 잠겼거나 이미 구동 중인 대상을 덮어쓰지 않습니다. 그 행을 보고하고 건너뜁니다.
 - 사용자가 모르게 플러그 잠금을 풀지 않습니다. 푸는 곳은 Revert 하나뿐이고, 그 실행이 건 잠금만 풉니다.
-- Export, Import, Preview, `Show plan` 은 씬을 바꾸지 않습니다. 씬을 바꾸는 것은 Apply, 탭 Apply, `Apply next step`, `Revert...` 뿐입니다.
+- Export, Import, Preview, `Show plan` 은 씬을 바꾸지 않습니다. 씬을 바꾸는 것은 Apply, `Apply next step`, `Revert...` 뿐입니다.
 
 ## 구조
 
@@ -60,10 +61,10 @@ from rig_layers.shelf import install_shelf
 install_shelf.install()          # safe_rig_tools 셸프에 RigLayers 버튼 추가
 ```
 
-`<rig_layer_tool folder>` 는 `run.py` 가 들어 있는 폴더다. 이 툴이 사용하고 있는 스크립트 폴더이며, 보통 Maya preferences 를 담고 있는 폴더(`.../mca_preferences/MCAEditor/scripts/rig_layer_tool` 같은 곳) 안에 있다. 그 구조를 그대로 쓸 필요는 없고, `sys.path` 가 그 폴더를 가리키기만 하면 다른 폴더여도 된다.
+`<rig_layer_tool folder>` 는 `run.py` 가 들어 있는 폴더다. 이 툴이 사용하고 있는 스크립트 폴더이며, 보통 Maya preferences 를 담고 있는 폴더(`.../<Maya preferences>/scripts/rig_layer_tool` 같은 곳) 안에 있다. 그 구조를 그대로 쓸 필요는 없고, `sys.path` 가 그 폴더를 가리키기만 하면 다른 폴더여도 된다.
 버튼 명령은 sys.path 를 스스로 보정하므로 새 세션에서도 동작한다.
 `install()` 은 `safe_rig_tools` 탭을 선택 상태로 만들고 결과를 한 줄 출력한다.
-이전 이름인 `MCA Rig` 탭이 남아 있다면 `install_shelf.remove_shelf('MCA Rig')` 로 지운다.
+이전 버전의 탭이 남아 있다면 `install_shelf.remove_shelf(<이전 탭 이름>)` 로 지운다.
 버튼이 어디 있는지 확인하려면 `install_shelf.status()` 를 쓴다.
 같은 세션에서 모듈을 이미 불러왔다면 `importlib.reload(install_shelf)` 로 갱신한다.
 다이얼로그를 바로 열려면:
@@ -146,7 +147,7 @@ rig_layer_tool.bat help     사용법
 
 ## 사용
 
-1. 아웃라이너에서 노드를 고르고 `Register selection` 을 누른다. 선택한 노드가 어떤 루트에도 들지 않으면 루트 키를 자동으로 만들어 넣고, 종류별 레이어를 채운다. 루트마다 탭 레이어 뒤에 `channels` 레이어(`S4_<root>_channels`)가 하나 더 붙는다. 트랜스폼 Limit, 잠금, visibility, rotateOrder, 트랜스폼 스위치만 담는다. 그리고 루트마다 제약 전용 레이어(`S3_<root>_constraints`)도 하나 더 붙는다. 제약 행만 담고, 같은 루트의 탭 3 레이어에 IK 핸들이 들어 있으면 그 레이어를 `requires` 로 갖는다. 그래서 제약이 구동하는 핸들보다 뒤에 적용된다.
+1. 아웃라이너에서 노드를 고르고 `Register selection` 을 누른다. 선택한 노드가 어떤 루트에도 들지 않으면 루트 키를 자동으로 만들어 넣고, 종류별 레이어를 채운다. 레이어는 탭마다 하나씩이고 누적되지 않는다: 1 Joint(`joint`, `transform`), 2 Joint + Controller(`controller`), 3 Locator(`locator`), 4 IK Handler(`ik_handle`), 5 Constraint(`constraint`), 6 Driven Key(`driven_key`). 루트마다 보조 레이어 세 개(`S6_<root>_connections`, `S6_<root>_utility`, `S6_<root>_channels`)가 마지막 탭에 더 붙는다. 연결과 유틸리티 노드, 그리고 트랜스폼 Limit·잠금·visibility·rotateOrder·트랜스폼 스위치만 담는다. 제약 레이어(탭 5)는 같은 루트의 IK 레이어(탭 4)에 IK 핸들이 들어 있으면 그 레이어를 `requires` 로 갖는다. 그래서 제약이 구동하는 핸들보다 뒤에 적용된다. mesh 와 skin 은 캡처하지 않는다.
    `Register selection with its children` 을 끄면 고른 노드만 들어가고, 켜 두면 하위 전체가 들어간다.
 2. 루트 키(skeleton, system, controls, envelop)를 직접 넣거나 프로필을 불러온 뒤, export 해 둔 JSON 레이어를 다시 불러올 수 있다.
    `Import layers...` 는 파일 대화상자에서 여러 JSON 을 한 번에 고를 수 있다. 고른 순서대로 읽고, 읽지 못한 파일만 보고하고 건너뛴다. 레이어 파일이 가진 루트 매핑(`roots`)을, 구버전 파일이면 같은 폴더의 `manifest.json` 에서 가져와 루트 표에 없는 키만 넣는다. 파일만 다른 폴더로 옮기면 루트 정보를 잃으므로 `manifest.json` 과 함께 옮긴다.

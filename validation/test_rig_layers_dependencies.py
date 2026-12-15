@@ -32,10 +32,18 @@ SKELETON = RIG + '|skeleton_grp'
 SYSTEM = RIG + '|system_grp'
 CONTROLS = RIG + '|controls_grp'
 ROOTS = {'SKELETON_GRP': SKELETON, 'SYSTEM_GRP': SYSTEM, 'CONTROLS_GRP': CONTROLS}
+# One layer per tab, the way Register selection builds them now. The tabs are
+# not cumulative any more, and mesh and skin are not captured at all.
 STAGE_KINDS = {1: ('joint', 'transform'),
                2: ('controller',),
-               3: ('constraint', 'ik_handle', 'locator', 'connection', 'utility'),
-               4: ('driven_key', 'mesh', 'skin')}
+               3: ('locator',),
+               4: ('ik_handle',),
+               5: ('constraint',),
+               6: ('driven_key',)}
+# The auxiliary layers of one root, listed on the last tab.
+AUX_KINDS = (('connections', ('connection',)),
+              ('utility', ('utility',)))
+AUX_TAB = 6
 CURVE = {'type': 'nurbsCurve', 'name': 'switchShape', 'degree': 1,
          'points': [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0]], 'knots': [0.0, 1.0],
          'periodic': False, 'closed': False, 'display': {}}
@@ -121,6 +129,15 @@ def register(scene: FakeScene, roots=None):
                 continue
             layer.tab = tab_for_kinds(layer.kinds())
             layers.append(layer)
+        for suffix, kinds in AUX_KINDS:
+            layer = capture_mod.capture_paths(
+                scene, resolver, [path], kinds,
+                'S{}_{}_{}'.format(AUX_TAB, key, suffix), AUX_TAB, key,
+                name_policy={'suffixes': {}}, profile={}, include_descendants=True)
+            if not layer.rows:
+                continue
+            layer.tab = tab_for_kinds(layer.kinds())
+            layers.append(layer)
     return layers, resolver
 
 
@@ -131,7 +148,7 @@ def apply_stages(scene, layers, resolver, folder=None):
     it every stage gets its own throwaway directory.
     """
     reports = []
-    for stage in (1, 2, 3, 4):
+    for stage in (1, 2, 3, 4, 5, 6):
         stage_layers = [layer for layer in layers if layer.tab == stage]
         if not stage_layers:
             continue
@@ -157,26 +174,24 @@ def apply_stages(scene, layers, resolver, folder=None):
 class StageCaptureTests(unittest.TestCase):
     """A stage must see the nodes under its roots even when it captures none."""
 
-    def test_stage_three_captures_connections_without_node_kinds(self):
+    def test_the_connections_layer_captures_connections_without_node_kinds(self):
         layers, _ = register(build_scene())
-        stage3 = [layer for layer in layers if layer.tab == 3]
-        self.assertTrue(stage3)
-        rows = [row for layer in stage3 for row in layer.rows]
-        self.assertIn('connection', {row.kind for row in rows})
+        rows = [row for layer in layers for row in layer.rows if row.kind == 'connection']
+        self.assertTrue(rows)
         inside = [row for row in rows if row.kind == 'connection'
                   and row.structure['destination']['ref'].get('root')]
         self.assertTrue(inside, 'an inside-to-inside connection must be captured')
 
-    def test_stage_four_captures_driven_keys_without_node_kinds(self):
+    def test_the_driven_key_layer_captures_driven_keys_without_node_kinds(self):
         layers, _ = register(build_scene())
-        stage4 = [layer for layer in layers if layer.tab == 4]
-        rows = [row for layer in stage4 for row in layer.rows]
+        driven = [layer for layer in layers if layer.tab == 6]
+        rows = [row for layer in driven for row in layer.rows]
         self.assertIn('driven_key', {row.kind for row in rows})
 
     def test_stage_tab_is_not_downgraded_by_the_dialog_rule(self):
         layers, _ = register(build_scene())
         for layer in layers:
-            self.assertIn(layer.tab, (1, 2, 3, 4))
+            self.assertIn(layer.tab, (1, 2, 3, 4, 5, 6))
             self.assertEqual(layer.tab, tab_for_kinds(layer.kinds()))
 
 
@@ -244,9 +259,8 @@ class RoundTripTests(unittest.TestCase):
         self.assertIn([CONTROLS + '|switch_ctl.IK_FK_Switch',
                        CONTROLS + '|fk_grp.translateX'], target.links)
         self.assertTrue(target.exists('spline_ik_handle'))
-        self.assertTrue(target.exists('spline_skinCluster'))
-        self.assertEqual(target.skin_info('spline_skinCluster')['weights'],
-                         [[1.0, 0.0], [0.5, 0.5]])
+        # Skin clusters are not captured any more, so nothing rebuilds them.
+        self.assertFalse(target.exists('spline_skinCluster'))
         self.assertTrue(target.exists(CONTROLS + '|fk_grp|orphan_pointConstraint1'))
         self.assertTrue(target.exists(CONTROLS + '|fk_grp|fk_jnt|pv'))
 
@@ -281,11 +295,11 @@ class ConstraintTests(unittest.TestCase):
             scene.delete([group])
         target = empty_scene()
         resolver = Resolver(target, ROOTS)
-        stage3 = [layer for layer in layers if layer.tab == 3]
-        row_ids = {row.id for layer in stage3 for row in layer.rows}
+        constraints = [layer for layer in layers if layer.tab == 5]
+        row_ids = {row.id for layer in constraints for row in layer.rows}
         with tempfile.TemporaryDirectory() as folder:
             report = apply_mod.apply_rows(
-                target, stage3, resolver, row_ids,
+                target, constraints, resolver, row_ids,
                 {'journal_dir': folder, 'on_error': 'skip', 'create_boundary': True,
                  'create_parents': True})
         self.assertEqual([item for item in report.skipped
@@ -402,12 +416,13 @@ class IkHandleTests(unittest.TestCase):
 
 
 class SkinTests(unittest.TestCase):
-    def test_skin_cluster_is_captured_with_weights(self):
+    def test_skin_clusters_are_not_captured_any_more(self):
+        # Skin and mesh are out of the layer set: Register selection never asks
+        # for them, so no row describes a skin cluster.
         layers, _ = register(build_scene())
-        rows = [row for layer in layers for row in layer.rows if row.kind == 'skin']
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(rows[0].structure['weights'], [[1.0, 0.0], [0.5, 0.5]])
-        self.assertEqual(len(rows[0].structure['influences']), 2)
+        rows = [row for layer in layers for row in layer.rows
+                if row.kind in ('skin', 'mesh')]
+        self.assertEqual(rows, [])
 
 
 class ConstraintDestinationTests(unittest.TestCase):

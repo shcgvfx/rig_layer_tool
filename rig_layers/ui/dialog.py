@@ -17,16 +17,26 @@ from ..core import capture as capture_mod
 from ..core import diff, journal, store
 from ..core.identity import Resolver
 from ..core.scene import CONSTRAINT_TYPES
-from ..core.schema import OK, Layer, referenced_root_keys, tab_for_kinds
+from ..core.schema import (LEGACY_KINDS, OK, Layer, referenced_root_keys,
+                            tab_for_kinds)
 from . import registration
 
-TABS = ((1, 'Joint'), (2, 'Joint + Controller'),
-        (3, '+ Constraint / IK / Locator'), (4, '+ Driven key / Aux mesh'))
+TABS = ((1, 'Joint'), (2, 'Joint + Controller'), (3, 'Locator'),
+        (4, 'IK Handler'), (5, 'Constraint'), (6, 'Driven Key'))
 LAYER_COLUMNS = ('Use', 'Layer', 'Scope', 'Rows', 'Requires', 'Status')
 ROW_COLUMNS = ('Use', 'Pose', 'Kind', 'Name', 'Type', 'Detail', 'Status', 'Reason')
+# One layer per tab. Each tab captures only its own kinds, so the tabs are no
+# longer cumulative: applying tab 4 builds the IK handles and nothing else.
 DEFAULT_KINDS = {1: ('joint', 'transform'), 2: ('controller',),
-                 3: ('ik_handle', 'locator', 'connection', 'utility'),
-                 4: ('driven_key', 'mesh', 'skin')}
+                 3: ('locator',), 4: ('ik_handle',),
+                 5: ('constraint',), 6: ('driven_key',)}
+# The auxiliary layers of one root. They are listed on the last tab because
+# they apply after every node layer: connections wire nodes together, utility
+# nodes feed them, and the channel state locks plugs and therefore has to be
+# the very last thing a run writes.
+AUX_LAYERS = (('connections', ('connection',)),
+              ('utility', ('utility',)),
+              ('channels', ('channels',)))
 
 # A constraint is released in one of two ways, and both keep every node:
 # zero writes every target weight to 0, disconnect takes the constraint outputs
@@ -51,8 +61,6 @@ class Dialog(QtWidgets.QDialog):
         # the layer set they belong to, so a new import starts at step one.
         self._step_done = []
         self._step_signature = ()
-        # One Apply button per tab, so a tab can be applied on its own.
-        self.tab_buttons: Dict[int, QtWidgets.QPushButton] = {}
         self.profile: Dict[str, object] = {}
         # Layer id -> root key for the layers Register selection created, and the
         # root keys it added by itself. Unregister undoes exactly these.
@@ -227,15 +235,6 @@ class Dialog(QtWidgets.QDialog):
         page_layout = QtWidgets.QVBoxLayout(page)
         page_layout.setContentsMargins(0, 0, 0, 0)
         page_layout.addWidget(splitter)
-        # This tab's own Apply, so a break can be pinned to one tab instead of
-        # to one layer file or to the whole run.
-        tab_row = QtWidgets.QHBoxLayout()
-        apply_button = QtWidgets.QPushButton('Apply this tab only')
-        apply_button.clicked.connect(lambda _checked=False, tab=tab: self.apply_tab(tab))
-        self.tab_buttons[tab] = apply_button
-        tab_row.addWidget(apply_button)
-        tab_row.addStretch(1)
-        page_layout.addLayout(tab_row)
         return page
 
     # ------------------------------------------------------------- utilities
@@ -437,6 +436,11 @@ class Dialog(QtWidgets.QDialog):
         created = []
         try:
             for key, paths in grouped.items():
+                # A constraint drives the node an IK handle already solved, so
+                # the constraint layer has to be applied after the IK layer of
+                # the same root. On its own it would otherwise be free to run
+                # first.
+                ik_id = registration.selection_layer_id(4, key)
                 for tab, kinds in DEFAULT_KINDS.items():
                     layer_id = registration.selection_layer_id(tab, key)
                     layer = capture_mod.capture_paths(
@@ -447,43 +451,30 @@ class Dialog(QtWidgets.QDialog):
                     if not layer.rows:
                         continue
                     layer.tab = tab_for_kinds(layer.kinds())
+                    if tab == 5:
+                        ik_layer = next((item for item in self.layers
+                                         if item.id == ik_id), None)
+                        if ik_layer is not None and 'ik_handle' in ik_layer.kinds():
+                            layer.requires = [ik_id]
                     self.layers = [item for item in self.layers if item.id != layer.id]
                     self.layers.append(layer)
                     self._registered[layer.id] = key
                     created.append('{} ({} rows)'.format(layer.id, len(layer.rows)))
-                # The channel state is its own layer, listed last, so limits,
-                # locks, visibility and the rotate order travel with the set
-                # without touching the node rows that own the pose.
-                layer_id = registration.channels_layer_id(key)
-                layer = capture_mod.capture_paths(
-                    self.scene(), resolver, paths, ('channels',), layer_id, 4, key,
-                    name_policy={'suffixes': self.profile.get('suffixes') or {}},
-                    profile=self.profile,
-                    include_descendants=self.include_children.isChecked())
-                if layer.rows:
+                # The auxiliary layers are listed on the last tab and apply
+                # after every node layer: connections wire the nodes together,
+                # utility nodes feed them, and the channel state locks plugs, so
+                # it has to be the last thing a run writes.
+                for suffix, kinds in AUX_LAYERS:
+                    layer_id = registration.aux_layer_id(key, suffix)
+                    layer = capture_mod.capture_paths(
+                        self.scene(), resolver, paths, kinds, layer_id,
+                        registration.AUX_TAB, key,
+                        name_policy={'suffixes': self.profile.get('suffixes') or {}},
+                        profile=self.profile,
+                        include_descendants=self.include_children.isChecked())
+                    if not layer.rows:
+                        continue
                     layer.tab = tab_for_kinds(layer.kinds())
-                    self.layers = [item for item in self.layers if item.id != layer.id]
-                    self.layers.append(layer)
-                    self._registered[layer.id] = key
-                    created.append('{} ({} rows)'.format(layer.id, len(layer.rows)))
-                # The constraints are their own layer and come after the IK
-                # handles: a constraint drives the node an IK handle already
-                # solved, so the tab 3 layer holding the handles is a
-                # requirement of this one. A constraint layer on its own would
-                # otherwise be free to run first.
-                layer_id = registration.constraints_layer_id(key)
-                layer = capture_mod.capture_paths(
-                    self.scene(), resolver, paths, ('constraint',), layer_id, 3, key,
-                    name_policy={'suffixes': self.profile.get('suffixes') or {}},
-                    profile=self.profile,
-                    include_descendants=self.include_children.isChecked())
-                if layer.rows:
-                    layer.tab = tab_for_kinds(layer.kinds())
-                    ik_id = registration.selection_layer_id(3, key)
-                    ik_layer = next((item for item in self.layers
-                                     if item.id == ik_id), None)
-                    if ik_layer is not None and 'ik_handle' in ik_layer.kinds():
-                        layer.requires = [ik_id]
                     self.layers = [item for item in self.layers if item.id != layer.id]
                     self.layers.append(layer)
                     self._registered[layer.id] = key
@@ -561,7 +552,6 @@ class Dialog(QtWidgets.QDialog):
                 item.setCheckState(0, QtCore.Qt.CheckState.Checked)
                 item.setData(0, QtCore.Qt.ItemDataRole.UserRole, layer)
                 tree.addTopLevelItem(item)
-        self._update_tab_buttons()
         self.fill_rows(self.current_tab())
 
     def selected_layer(self, tab: int) -> Optional[Layer]:
@@ -676,6 +666,20 @@ class Dialog(QtWidgets.QDialog):
                 self.say('warning: {} was written before the captured kinds were '
                          'recorded, so it can be missing rows; re-export it before '
                          'Apply'.format(layer.id))
+            dropped = [row for row in layer.rows if row.kind in LEGACY_KINDS]
+            if dropped:
+                # Mesh and skin rows are not part of the layer set any more.
+                # The rest of the file still loads, and the loss is reported
+                # instead of silently changing what an Apply would build.
+                layer.rows = [row for row in layer.rows if row.kind not in LEGACY_KINDS]
+                self.say('{}: dropped {} {} row(s); mesh and skin are no longer '
+                         'captured or applied'.format(
+                             layer.id, len(dropped), '/'.join(LEGACY_KINDS)))
+            # A file written for the old cumulative tabs is re-homed on the tab
+            # its kinds belong to, so it is listed with the layers it belongs
+            # with instead of under the tab number it was written with.
+            if layer.rows:
+                layer.tab = tab_for_kinds(layer.kinds())
             self.layers = [item for item in self.layers if item.id != layer.id]
             self._registered.pop(layer.id, None)
             self.layers.append(layer)
@@ -837,17 +841,6 @@ class Dialog(QtWidgets.QDialog):
             self._step_signature = signature
             self._step_done = []
 
-    def _update_tab_buttons(self) -> None:
-        """Say on the button what a tab apply would run."""
-        for tab, _title in TABS:
-            button = self.tab_buttons.get(tab)
-            if button is None:
-                continue
-            layers = self.layers_for(tab)
-            rows = sum(len(layer.rows) for layer in layers)
-            button.setText('Apply this tab only ({} layer(s), {} row(s))'.format(
-                len(layers), rows))
-
     def _plan_text(self, title: str, steps: List[Dict[str, object]]) -> str:
         """One block of text for a step plan. Nothing in the scene changes."""
         lines = ['{}: {} step(s), dependency order'.format(title, len(steps))]
@@ -875,26 +868,17 @@ class Dialog(QtWidgets.QDialog):
             lines.append('every step in this plan has already been applied')
         return '\n'.join(lines)
 
-    def show_plan(self, tab: Optional[int] = None) -> None:
-        """Print what Apply next step, or one tab apply, would do. Changes nothing."""
+    def show_plan(self) -> None:
+        """Print what Apply and Apply next step would do. Changes nothing."""
         for other, _title in TABS:
             self.sync_table_state(self.tables[other])
         self._sync_step_signature()
         if not self.layers:
             QtWidgets.QMessageBox.information(self, 'Plan', 'No layers.')
             return
-        if tab is None:
-            self.say(self._plan_text(
-                'step plan (every layer file)',
-                apply_mod.plan_steps(self.layers, None, self._step_done)))
-            return
-        subset = self.layers_for(tab)
-        if not subset:
-            self.say('tab {} plan: this tab holds no layer'.format(tab))
-            return
         self.say(self._plan_text(
-            'tab {} plan (this tab only)'.format(tab),
-            apply_mod.plan_steps(self.layers, subset, self._step_done)))
+            'step plan (every layer file)',
+            apply_mod.plan_steps(self.layers, None, self._step_done)))
 
     def _apply_options(self, backup_name: str) -> Dict[str, object]:
         folder = self.folder()
@@ -929,48 +913,6 @@ class Dialog(QtWidgets.QDialog):
         for key, count in sorted(reasons.items(), key=lambda pair: -pair[1])[:10]:
             self.say('   {} skipped {}: {}'.format(label, count, key))
         return True
-
-    def tab_selection(self, tab: int) -> Tuple[List[Layer], List[str]]:
-        """The checked layers and rows of one tab, exactly as apply_tab runs them."""
-        tree = self.trees[tab]
-        layers: List[Layer] = []
-        row_ids: List[str] = []
-        for index in range(tree.topLevelItemCount()):
-            item = tree.topLevelItem(index)
-            layer = item.data(0, QtCore.Qt.ItemDataRole.UserRole)
-            if layer is None or item.checkState(0) != QtCore.Qt.CheckState.Checked:
-                continue
-            layers.append(layer)
-            row_ids.extend(row.id for row in layer.rows if row.use)
-        return layers, row_ids
-
-    def apply_tab(self, tab: int) -> None:
-        """Apply only the layers listed in one tab, in one journalled run.
-
-        The run is exactly that tab's checked layers and rows, so a break can be
-        pinned to a tab instead of to a layer file or to the whole set. Rows that
-        point at a node another tab creates are named in the plan first: with
-        "Create missing parent groups" on they land on an empty transform that the
-        other tab fills in later, and with it off they come back as skipped.
-        """
-        for other, _title in TABS:
-            self.sync_table_state(self.tables[other])
-        self._sync_step_signature()
-        layers, row_ids = self.tab_selection(tab)
-        if not row_ids:
-            QtWidgets.QMessageBox.information(
-                self, 'Apply tab', 'No checked rows in tab {}.'.format(tab))
-            return
-        self.say(self._plan_text(
-            'tab {} apply (this tab only)'.format(tab),
-            apply_mod.plan_steps(self.layers, layers, self._step_done)))
-        if not self._run_apply('tab {}'.format(tab), layers, row_ids,
-                               'backup_before_tab_{}.ma'.format(tab)):
-            return
-        for layer in layers:
-            if layer.id not in self._step_done:
-                self._step_done.append(layer.id)
-        self.refresh()
 
     def apply(self) -> None:
         for tab, _title in TABS:

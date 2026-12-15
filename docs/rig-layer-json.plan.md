@@ -28,7 +28,7 @@
 
 ```json
 {
-  "format": "mca_rig_layers_manifest",
+  "format": "rig_layers_manifest",
   "version": 1,
   "rig": {},
   "profile": "generic_biped",
@@ -51,7 +51,7 @@
 
 ```json
 {
-  "format": "mca_rig_layer",
+  "format": "rig_layer",
   "version": 1,
   "id": "L02",
   "tab": 1,
