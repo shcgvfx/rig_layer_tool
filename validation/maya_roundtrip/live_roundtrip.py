@@ -1,6 +1,6 @@
 """Register, export, delete, import and apply inside the live Maya session.
 
-Run through validation/maya_api_exec.py against the MCA Editor API. Mirrors
+Run through validation/maya_api_exec.py against the editor API. Mirrors
 what the dialog does: one capture per root and tab, one export, then a single
 apply_rows call for every layer. Reports positions, wiring and DG counts.
 """
